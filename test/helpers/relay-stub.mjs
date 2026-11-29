@@ -14,7 +14,7 @@ export function installRelay(env) {
   globalThis.fetch = async (url, init = {}) => {
     if (!String(url).startsWith(RELAY_BASE + '/')) return realFetch(url, init);
     const request = new Request(url, init);
-    return relay.fetch(request, currentEnv, { waitUntil() {} });
+    return relay.fetch(request, currentEnv);
   };
 }
 

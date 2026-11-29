@@ -38,15 +38,6 @@ function baseUrl(req) {
   return proto + '://' + (host || 'localhost');
 }
 
-const pending = new Set();
-const ctx = {
-  waitUntil(p) {
-    const t = Promise.resolve(p).catch((err) => console.error('后台任务失败:', err));
-    pending.add(t);
-    t.finally(() => pending.delete(t));
-  },
-};
-
 // 逐跳头不能转进 Web Request：长度由缓冲后的 body 决定
 const HOP_HEADERS = new Set([
   'connection', 'keep-alive', 'transfer-encoding', 'upgrade',
@@ -66,7 +57,7 @@ const server = http.createServer(async (req, res) => {
       headers,
       body: chunks.length ? Buffer.concat(chunks) : undefined,
     });
-    const response = await worker.fetch(request, env, ctx);
+    const response = await worker.fetch(request, env);
     res.statusCode = response.status;
     for (const [k, v] of response.headers) {
       if (k.toLowerCase() !== 'set-cookie') res.setHeader(k, v);

@@ -110,25 +110,6 @@ export function normalizePath(p = '') {
   return out.join('/');
 }
 
-// 获取父目录路径；根目录返回 null
-export function parentOf(p = '') {
-  if (p === '') return null;
-  const i = p.lastIndexOf('/');
-  return i === -1 ? '' : p.slice(0, i);
-}
-
-// 获取路径最后一段
-export function basename(p = '') {
-  const i = p.lastIndexOf('/');
-  return i === -1 ? p : p.slice(i + 1);
-}
-
-// 拼接路径
-export function joinPath(parent, name) {
-  if (parent === '') return name;
-  return parent + '/' + name;
-}
-
 // Windows 名称禁止的字符与控制字符（拆成两份是因为带 /g 的 test 有 lastIndex 状态）
 const ILLEGAL_RE = /[<>:"/\\|?*\u0000-\u001f\u007f]/;
 const ILLEGAL_RE_G = /[<>:"/\\|?*\u0000-\u001f\u007f]/g;

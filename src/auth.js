@@ -208,5 +208,3 @@ export function safeNext(next) {
   if (s.includes('\\') || s.includes('\n') || s.includes('\r')) return '/';
   return s;
 }
-
-export const LOGIN_PATH = '/login';

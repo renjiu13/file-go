@@ -74,7 +74,7 @@ export async function abortUpload(env, nodeId, now = Date.now()) {
   return parts.length;
 }
 
-// 过期的 uploading 节点：一次最多清理 20 个，避免 Cron 超出子请求预算。
+// 过期的 uploading 节点：一次最多清理 20 个，避免单轮清理拖太久。
 export async function expireUploads(env, now = Date.now(), limit = 20) {
   const res = await env.DB.prepare(
     `SELECT id FROM nodes

@@ -62,7 +62,7 @@ function listen(handler, port, label) {
       body: chunks.length ? Buffer.concat(chunks) : undefined,
     });
     try {
-      const response = await handler.fetch(request, env, { waitUntil() {} });
+      const response = await handler.fetch(request, env);
       res.writeHead(response.status, Object.fromEntries(response.headers));
       res.end(Buffer.from(await response.arrayBuffer()));
     } catch (err) {

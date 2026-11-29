@@ -24,15 +24,6 @@ const LOGIN_CSS = `
 .login-foot a:hover { text-decoration: underline; }
 `;
 
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 // opts: { next, configured }
 export function renderLogin(opts) {
   const o = opts || {};
@@ -116,16 +107,4 @@ export function renderLogin(opts) {
 ${script}
 </body>
 </html>`;
-}
-
-// 供 /login 之外的地方复用错误页
-export function renderInlineNotice(title, text, linkHref, linkText) {
-  return `<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)}</title><style>${CSS}${LOGIN_CSS}</style></head>
-<body><div class="login-wrap"><div class="login-card">
-<h2>${esc(title)}</h2><p class="sub">${esc(text)}</p>
-<div class="login-foot"><a href="${esc(linkHref || '/')}">${esc(linkText || '返回文件列表')}</a></div>
-</div></div></body></html>`;
 }

@@ -1,7 +1,7 @@
 // tg_file_id → file_path 的两级缓存。
 //
 // Telegram 保证 file_path 至少 1 小时有效；缓存保守设 45 分钟，失效时清除并重试一次。
-// 内存 Map 命中时零子请求；跨隔离实例靠 Cache API（尽力而为，不依赖持久性）。
+// 内存 Map 命中时零网络请求；跨隔离实例靠 Cache API（尽力而为，不依赖持久性）。
 
 import { getFilePath } from './telegram.js';
 
@@ -22,15 +22,9 @@ function getCache() {
 }
 
 export async function getCachedFilePath(env, fileId) {
-  const resolved = await resolveFilePath(env, fileId);
-  return resolved.path;
-}
-
-// 返回 { path, cached }：cached 表示没有为 getFile 花子请求，下载侧据此做预算规划。
-export async function resolveFilePath(env, fileId) {
   const now = Date.now();
   const hit = mem.get(fileId);
-  if (hit && hit.exp > now) return { path: hit.path, cached: true };
+  if (hit && hit.exp > now) return hit.path;
 
   const cache = getCache();
   const key = cacheKey(fileId);
@@ -41,7 +35,7 @@ export async function resolveFilePath(env, fileId) {
         const data = await res.json();
         if (data && data.path && Number(data.exp) > now) {
           mem.set(fileId, { path: data.path, exp: Number(data.exp) });
-          return { path: data.path, cached: true };
+          return data.path;
         }
       }
     } catch {
@@ -69,7 +63,7 @@ export async function resolveFilePath(env, fileId) {
       /* 写入缓存失败不影响下载 */
     }
   }
-  return { path, cached: false };
+  return path;
 }
 
 export async function invalidateCachedFilePath(env, fileId) {

@@ -1,10 +1,10 @@
-// 建表与旧库迁移：每个 Worker 实例首次访问时跑一次。
+// 建表与旧库迁移：每个进程首次访问时跑一次。
 //
 // 数据模型是统一 nodes 表：文件、目录、上传中的文件都是节点，Telegram 的
 // 物理分片放在 file_parts 里。旧库（files/dirs）迁移后只保留只读数据，
 // 新代码不再读写它们。
 
-import { genShortId, parentOf } from '../utils.js';
+import { genShortId } from '../utils.js';
 
 const SCHEMA_SQL = [
   `CREATE TABLE IF NOT EXISTS nodes (

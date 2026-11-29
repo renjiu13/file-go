@@ -115,10 +115,3 @@ export function multipartLength(env, size, filename, boundary) {
   const { headBytes, tailBytes } = multipartChunks(env, filename, boundary);
   return headBytes.length + size + tailBytes.length;
 }
-
-// 下载分片的一段。失效时清缓存重试一次由调用方负责。
-export async function downloadRange(env, filePath, start, end) {
-  return fetch(fileDownloadUrl(env, filePath), {
-    headers: { Range: `bytes=${start}-${end}` },
-  });
-}

@@ -50,5 +50,3 @@ export async function cleanThrottle(env, now) {
     .bind(t - KEEP_MS).run();
   return (result && result.meta && result.meta.changes) || 0;
 }
-
-export const THROTTLE_LIMITS = { WINDOW_MS, MAX_FAILS, MAX_BLOCK_MS };

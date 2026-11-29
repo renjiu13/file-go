@@ -1,7 +1,6 @@
 import { renderPage } from './page/index.js';
 import { json } from './utils.js';
 import { initSchema } from './db/schema.js';
-import { runCleanup } from './cron.js';
 import { handleWebhook } from './routes/webhook.js';
 import { DAV_PREFIX, handleDav } from './webdav.js';
 import { handleFile, handleManifest } from './routes/file.js';
@@ -187,10 +186,5 @@ export default {
       console.error('未捕获的错误:', err);
       return json({ error: '服务器内部错误', detail: err && err.message }, 500);
     }
-  },
-
-  async scheduled(event, env, ctx) {
-    await initSchema(env);
-    ctx.waitUntil(runCleanup(env).catch((err) => console.error('清理任务失败:', err)));
   },
 };
