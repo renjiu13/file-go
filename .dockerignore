@@ -1,0 +1,12 @@
+.git
+.gitignore
+.qoder-credits
+node_modules
+data
+test
+.env
+.env.*
+!.env.example
+*.log
+legacy*.sql
+*.empty

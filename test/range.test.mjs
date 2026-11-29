@@ -1,10 +1,5 @@
 // Range → 分片映射的纯函数边界用例。
-import {
-  parseRange,
-  sliceParts,
-  partBounds,
-  missingParts,
-} from '../src/range.js';
+import { parseRange, sliceParts } from '../src/range.js';
 import { createAssert } from './helpers/assert.mjs';
 
 const t = createAssert();
@@ -51,11 +46,5 @@ t.eq(sliceParts(0, 2, 1), [
   { idx: 1, start: 1, end: 1, offset: 0, length: 1 },
   { idx: 2, start: 2, end: 2, offset: 0, length: 1 },
 ], 'one byte per part');
-
-t.eq(partBounds({ idx: 2, size: 2 }, CS), { start: 8, end: 9, size: 2 }, 'last part bounds');
-t.eq(partBounds({ idx: 1, size: 4 }, CS), { start: 4, end: 7, size: 4 }, 'middle part bounds');
-t.eq(missingParts([{ idx: 0 }, { idx: 2 }], 3), [1], 'detect hole');
-t.eq(missingParts([], 2), [0, 1], 'all missing');
-t.eq(missingParts([{ idx: 0 }, { idx: 1 }], 2), [], 'complete');
 
 t.done();

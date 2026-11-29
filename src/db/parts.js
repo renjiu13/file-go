@@ -32,7 +32,7 @@ export async function addPart(env, nodeId, idx, fileId, messageId, size, sha256)
   ).bind(nodeId, idx, fileId, messageId ?? null, size, sha256 || null).run();
 }
 
-// 待删除的 Telegram 消息：用 batch 一次写多条，避免占满每次调用的查询预算。
+// 待删除的 Telegram 消息：用事务一次写多条，减少往返次数。
 export async function queuePendingDeletes(env, messageIds, now = Date.now()) {
   const ids = (messageIds || []).filter((v) => Number.isInteger(v) && v > 0);
   if (!ids.length) return;

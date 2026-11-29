@@ -4,5 +4,9 @@ node_modules/
 .dev.vars
 .env
 data/
+# D1 导出的旧库转储含完整目录元数据，导入后请删除
+legacy.sql
+legacy-*.sql
+*.empty
 .DS_Store
 *.log

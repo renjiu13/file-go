@@ -3,18 +3,7 @@
 export function uploadModule(FG) {
   const IDB_NAME = 'filego';
   const IDB_STORE = 'uploads';
-
-  function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
-  }
-
-  async function sha256Hex(buf) {
-    const digest = await crypto.subtle.digest('SHA-256', buf);
-    const bytes = new Uint8Array(digest);
-    let out = '';
-    for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-    return out;
-  }
+  const { sleep, sha256Hex } = FG.util;
 
   function idbOpen() {
     return new Promise((resolve, reject) => {
@@ -280,5 +269,5 @@ export function uploadModule(FG) {
     await FG.app.refresh();
   }
 
-  FG.upload = { run, sha256Hex };
+  FG.upload = { run };
 }

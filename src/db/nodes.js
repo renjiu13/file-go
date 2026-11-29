@@ -454,7 +454,7 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
 }
 
 // 递归软删除整棵子树：所有节点标记 deleted_at 并共享顶层节点的 trash_id。
-// 导出成语句是为了能和「上传完成」的改名放在同一个 D1 batch 里。
+// 导出成语句是为了能和「上传完成」的改名放在同一个 SQLite 事务里。
 export function softDeleteStmt(env, id, now) {
   return env.DB.prepare(
     `WITH RECURSIVE sub(id) AS (
@@ -555,7 +555,7 @@ export async function getTrashList(env) {
   return Array.from(groups, ([date, items]) => ({ date, items })).sort((a, b) => (a.date < b.date ? 1 : -1));
 }
 
-export function beijingDate(ts) {
+function beijingDate(ts) {
   const d = new Date((Number(ts) || Date.now()) + 8 * 3600 * 1000);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');

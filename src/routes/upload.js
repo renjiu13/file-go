@@ -23,7 +23,7 @@ import { abortUpload, addPart, getPart, getParts } from '../db/parts.js';
 import { uploadPart } from '../relay-client.js';
 import { conflictOpts, NO_STORE, readJson } from './common.js';
 
-export const UPLOAD_TTL_MS = 24 * 3600 * 1000;
+const UPLOAD_TTL_MS = 24 * 3600 * 1000;
 
 // 单个文件上限只做防呆；真正的约束是分片数与 Telegram 配额
 const MAX_FILE_SIZE = 1024 * 1024 * 1024 * 1024; // 1 TiB

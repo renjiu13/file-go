@@ -27,6 +27,11 @@ const keyed = (extra) => Object.assign({ 'X-Relay-Key': KEY }, extra || {});
   t.eq(wrong.status, 401, 'wrong key rejected');
 
   t.eq((await call(env, '/')).status, 200, 'health page is open');
+
+  const ping = await call(env, '/relay/ping', { headers: keyed() });
+  t.eq(ping.status, 200, 'ping with key');
+  t.eq((await ping.json()).ok, true, 'ping payload');
+  t.eq((await call(env, '/relay/ping', { headers: { 'X-Relay-Key': 'nope' } })).status, 401, 'ping needs key');
 }
 
 // ---- 上传 ----

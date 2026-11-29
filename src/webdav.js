@@ -1,7 +1,7 @@
 // 极简 WebDAV 挂载点（/dav），给“改个小文件”这种场景用。
 //
 // 设计取舍：
-//   - 认证用 Basic，用户名/口令默认都是 filego，可用 WEBDAV_USER / WEBDAV_PASS 覆盖；
+//   - 认证用 Basic，只有同时设置 WEBDAV_USER / WEBDAV_PASS 才启用；
 //     与网页登录（PASSWORD_HASH）完全独立，便于只在需要时挂载。
 //   - 只接受 ≤16 MiB 的 PUT（一个分片），直接流式转发给 Telegram，不落内存；
 //     更大的文件返回 413，让用户走网页的分片上传。
@@ -23,10 +23,11 @@ import {
 import { addPart } from './db/parts.js';
 import { uploadPart } from './relay-client.js';
 import { serveNode } from './routes/file.js';
+import { timingSafeEqualString } from './auth.js';
 
 export const DAV_PREFIX = '/dav';
 export const DAV_MAX_PUT = DEFAULT_CHUNK_SIZE;
-export const DAV_ALLOW = 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK';
+const DAV_ALLOW = 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK';
 
 const DAV_HEADERS = { DAV: '1, 2', Allow: DAV_ALLOW };
 
@@ -59,25 +60,17 @@ function statusResponse(status, text) {
 
 // ---- Basic 认证 ----
 
+// 两项都设置才启用；不提供默认口令
 function davCredentials(env) {
-  return {
-    user: String(env.WEBDAV_USER || 'filego'),
-    pass: String(env.WEBDAV_PASS || 'filego'),
-  };
-}
-
-function constantTimeEqual(a, b) {
-  const x = String(a);
-  const y = String(b);
-  let diff = x.length ^ y.length;
-  const n = Math.max(x.length, y.length);
-  for (let i = 0; i < n; i++) {
-    diff |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0);
-  }
-  return diff === 0;
+  const user = String(env.WEBDAV_USER || '');
+  const pass = String(env.WEBDAV_PASS || '');
+  if (!user || !pass) return null;
+  return { user, pass };
 }
 
 function basicAuthorized(env, request) {
+  const want = davCredentials(env);
+  if (!want) return false;
   const header = request.headers.get('Authorization') || '';
   if (!/^Basic /i.test(header)) return false;
   let raw = '';
@@ -90,8 +83,7 @@ function basicAuthorized(env, request) {
   if (idx < 0) return false;
   const user = raw.slice(0, idx);
   const pass = raw.slice(idx + 1);
-  const want = davCredentials(env);
-  return constantTimeEqual(user, want.user) && constantTimeEqual(pass, want.pass);
+  return timingSafeEqualString(user, want.user) && timingSafeEqualString(pass, want.pass);
 }
 
 function challenge() {
@@ -183,6 +175,9 @@ function multistatus(body) {
 // ---- 主入口 ----
 
 export async function handleDav(env, request, url) {
+  if (!davCredentials(env)) {
+    return statusResponse(503, 'WebDAV 未启用：请在 .env 设置 WEBDAV_USER 与 WEBDAV_PASS');
+  }
   if (!basicAuthorized(env, request)) return challenge();
 
   const method = request.method;

@@ -21,7 +21,15 @@ import {
 } from './routes/items.js';
 import { handleBatch } from './routes/batch.js';
 import { handleTrash } from './routes/trash.js';
-import { authEnabled, checkCsrf, currentSession, isWriteMethod, readLocked, safeNext } from './auth.js';
+import {
+  authEnabled,
+  checkCsrf,
+  currentSession,
+  isWriteMethod,
+  readLocked,
+  safeNext,
+  timingSafeEqualString,
+} from './auth.js';
 import {
   csrfRejected,
   handleLogin,
@@ -60,10 +68,11 @@ const API_POST = {
   '/api/share': handleShareCreate,
 };
 
-// Webhook 只接受中继转发：Telegram 的 secret_token 已在中继校验过
+// Webhook 只接受中继转发：Telegram 的 secret_token 已在中继校验过。
+// 没配置 RELAY_KEY 时关闭入口，避免 NAS 裸奔时任何人伪造 Telegram 更新。
 function webhookAllowed(env, request) {
-  if (!env.RELAY_KEY) return true;
-  return request.headers.get('X-Relay-Key') === env.RELAY_KEY;
+  if (!env.RELAY_KEY) return false;
+  return timingSafeEqualString(request.headers.get('X-Relay-Key') || '', env.RELAY_KEY);
 }
 
 // 未登录也能看的路径：登录页本身、公开分享、favicon
@@ -87,6 +96,16 @@ export default {
 
     try {
       await initSchema(env);
+
+      // --- 健康检查：不要求登录，供 Docker healthcheck / 反代探活 ---
+      if (pathname === '/healthz' && method === 'GET') {
+        try {
+          await env.DB.prepare('SELECT 1 AS ok').first();
+          return json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+        } catch (err) {
+          return json({ ok: false, error: '数据库不可用' }, 503, { 'Cache-Control': 'no-store' });
+        }
+      }
 
       // --- WebDAV：自带 Basic 认证，放在 OPTIONS 快捷返回之前 ---
       if (pathname === DAV_PREFIX || pathname.startsWith(DAV_PREFIX + '/')) {

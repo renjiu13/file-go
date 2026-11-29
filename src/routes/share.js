@@ -7,9 +7,9 @@
 import { genShortId, json } from '../utils.js';
 import { getNode, getNodeByShareToken, clearShareToken, setShareToken, isUniqueError } from '../db/nodes.js';
 import { serveNode } from './file.js';
-import { NO_STORE } from './common.js';
+import { NO_STORE, readJson } from './common.js';
 
-export const SHARE_CACHE = 'public, max-age=31536000, immutable';
+const SHARE_CACHE = 'public, max-age=31536000, immutable';
 
 function shareOf(node) {
   return {
@@ -28,12 +28,7 @@ async function liveFile(env, id) {
 
 // POST /api/share { id }：没有 token 就生成一个，已有就原样返回（幂等）
 export async function handleShareCreate(env, request) {
-  let body = null;
-  try {
-    body = await request.json();
-  } catch (_err) {
-    return json({ error: '请求格式错误' }, 400, NO_STORE);
-  }
+  const body = await readJson(request);
   const id = body && body.id;
   if (!id) return json({ error: '缺少文件 id' }, 400, NO_STORE);
   const node = await liveFile(env, id);
@@ -56,12 +51,7 @@ export async function handleShareCreate(env, request) {
 
 // DELETE /api/share { id }
 export async function handleShareDelete(env, request) {
-  let body = null;
-  try {
-    body = await request.json();
-  } catch (_err) {
-    return json({ error: '请求格式错误' }, 400, NO_STORE);
-  }
+  const body = await readJson(request);
   const id = body && body.id;
   if (!id) return json({ error: '缺少文件 id' }, 400, NO_STORE);
   const node = await getNode(env, id);

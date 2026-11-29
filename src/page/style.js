@@ -47,14 +47,6 @@ export const CSS = `
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     color: #111; text-decoration: none;
   }
-  .name.file-link { cursor: pointer; }
-  .name.file-link:hover { text-decoration: underline; }
-  .name-input {
-    flex: 1; min-width: 0; padding: 2px 6px; border: 1px solid #6699ff;
-    border-radius: 2px; font-size: 14px; font-family: inherit; outline: none;
-    background: #fff;
-  }
-  .name-error { color: #d33; font-size: 11px; margin-left: 8px; flex-shrink: 0; }
   .size, .date { color: #888; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .size { width: 72px; text-align: right; margin-left: 12px; }
   .date { width: 130px; text-align: right; margin-left: 12px; overflow: hidden; text-overflow: ellipsis; }
@@ -121,30 +113,6 @@ export const CSS = `
   .btn.danger:hover { background: #b22; }
   .btn:disabled { opacity: 0.4; cursor: default; }
 
-  /* 进度条 */
-  .progress-wrap {
-    width: 100%; height: 6px; background: #eee; border-radius: 3px; overflow: hidden; margin-bottom: 10px;
-  }
-  .progress-bar {
-    height: 100%; background: #333; width: 0%; transition: width 0.2s;
-  }
-  .progress-text { font-size: 12px; color: #666; margin-bottom: 10px; }
-
-  /* 结果汇总 */
-  .result-summary {
-    display: flex; gap: 20px; margin-bottom: 12px; font-size: 13px;
-  }
-  .result-summary .num { font-weight: 600; font-size: 18px; }
-  .result-summary .ok .num { color: #2a7; }
-  .result-summary .skip .num { color: #f90; }
-  .result-summary .fail .num { color: #d33; }
-  .result-list {
-    max-height: 160px; overflow-y: auto; border: 1px solid #eee; border-radius: 4px;
-    padding: 6px; margin-bottom: 12px; font-size: 12px;
-  }
-  .result-item { padding: 3px 4px; color: #555; }
-  .result-item .err { color: #d33; margin-left: 6px; }
-
   /* 冲突对话框 */
   .conflict-info {
     background: #f7f7f7; border-radius: 4px; padding: 10px 12px; margin-bottom: 12px; font-size: 12px;
@@ -159,11 +127,6 @@ export const CSS = `
     margin-bottom: 12px; padding-top: 8px; border-top: 1px solid #eee;
   }
 
-  /* 日期分组（回收站） */
-  .date-group {
-    padding: 10px 6px 2px; color: #888; font-size: 11px;
-    border-bottom: 1px solid #eee; margin-top: 6px; font-weight: 500;
-  }
   .trash-tag {
     font-size: 10px; color: #f90; background: #fff5e6; padding: 1px 5px;
     border-radius: 3px; margin-left: 6px; flex-shrink: 0;

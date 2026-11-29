@@ -1,8 +1,9 @@
 // NAS 侧的中继客户端：所有 Telegram 动作都委托给 Worker 执行。
 // NAS 不需要 BOT_TOKEN，也从不直接访问 api.telegram.org。
+import { normalizeBaseUrl } from './config.js';
 
 function base(env) {
-  const b = String(env.RELAY_URL || '').replace(/\/+$/, '');
+  const b = normalizeBaseUrl(env.RELAY_URL);
   if (!b) throw new Error('未配置 RELAY_URL');
   return b;
 }

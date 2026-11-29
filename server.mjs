@@ -9,6 +9,7 @@ import { openSqliteD1 } from './src/db/driver.js';
 import { initSchema } from './src/db/schema.js';
 import { runCleanup } from './src/cron.js';
 import { authEnabled, readLocked } from './src/auth.js';
+import { MAX_REQUEST_BYTES, normalizeBaseUrl, readServerSettings, validateEnv } from './src/config.js';
 
 try {
   process.loadEnvFile(process.env.ENV_FILE || '.env');
@@ -16,14 +17,21 @@ try {
   /* 没有 .env 文件就用现有环境变量 */
 }
 
-const HOST = process.env.HOST || '127.0.0.1';
-const PORT = Number(process.env.PORT || 8080);
-const DB_PATH = resolve(process.env.DB_PATH || 'data/filego.sqlite');
-
-if (!process.env.RELAY_URL || !process.env.RELAY_KEY) {
-  console.error('缺少 RELAY_URL 或 RELAY_KEY：NAS 需要指向 Worker 中继（见 .env.example）');
+const settings = readServerSettings(process.env);
+if (settings.port === null) {
+  console.error('PORT 必须是 1-65535 的整数：' + process.env.PORT);
   process.exit(1);
 }
+const { errors, warnings } = validateEnv(process.env);
+if (errors.length) {
+  for (const message of errors) console.error(message);
+  process.exit(1);
+}
+for (const message of warnings) console.warn(message);
+
+const HOST = settings.host;
+const PORT = settings.port;
+const DB_PATH = resolve(settings.dbPath);
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const { DB, db } = openSqliteD1(DB_PATH);
@@ -44,10 +52,31 @@ const HOP_HEADERS = new Set([
   'proxy-authorization', 'proxy-authenticate', 'te', 'trailer', 'expect',
 ]);
 
+function tooLarge(res, req) {
+  res.statusCode = 413;
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end('请求体过大');
+  req.resume();
+}
+
 const server = http.createServer(async (req, res) => {
   try {
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
+      tooLarge(res, req);
+      return;
+    }
     const chunks = [];
-    for await (const c of req) chunks.push(c);
+    let received = 0;
+    for await (const chunk of req) {
+      received += chunk.length;
+      if (received > MAX_REQUEST_BYTES) {
+        tooLarge(res, req);
+        return;
+      }
+      chunks.push(chunk);
+    }
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (!HOP_HEADERS.has(k)) headers[k] = v;
@@ -101,8 +130,32 @@ const mode = !authEnabled(env)
   : readLocked(env)
     ? '私有站点（需登录浏览）'
     : '登录已启用（读公开，写需登录）';
+
+// 启动自检只提示、不退出：中继暂时不可达时仍可浏览本地元数据
+async function probeRelay() {
+  const base = normalizeBaseUrl(env.RELAY_URL);
+  try {
+    const res = await fetch(base + '/relay/ping', {
+      headers: { 'X-Relay-Key': String(env.RELAY_KEY || '') },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      console.log('中继连通：' + base);
+    } else if (res.status === 401 || res.status === 403) {
+      console.error('中继鉴权失败（HTTP ' + res.status + '）：RELAY_KEY 与 Worker secret 不一致');
+    } else {
+      console.error('中继返回 HTTP ' + res.status + '：检查 RELAY_URL 与 Worker 日志');
+    }
+  } catch (err) {
+    const cause = err && err.cause;
+    const why = (cause && (cause.code || cause.message)) || err.name || err.message;
+    console.error('中继不可达（' + base + '，' + why + '）：服务继续启动，请求时会重试');
+  }
+}
+
 server.listen(PORT, HOST, () => {
   console.log('File-Go 运行在 http://' + HOST + ':' + PORT + '  ' + mode);
   console.log('数据库：' + DB_PATH);
-  console.log('中继：' + String(env.RELAY_URL || '').replace(/\/+$/, ''));
+  console.log('中继：' + normalizeBaseUrl(env.RELAY_URL));
+  void probeRelay();
 });

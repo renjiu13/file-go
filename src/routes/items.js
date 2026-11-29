@@ -1,5 +1,5 @@
 // 单个节点的元数据操作：新建目录、重命名、移动、复制、删除、恢复。
-// 这些操作只改 D1，从不触碰 Telegram。
+// 这些操作只改本地 SQLite，从不触碰 Telegram；分片消息由清理任务异步删除。
 
 import { json, nameError } from '../utils.js';
 import {

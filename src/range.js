@@ -55,16 +55,3 @@ export function sliceParts(start, end, chunkSize) {
   return out;
 }
 
-// 分片的绝对区间（最后一片用实际大小截断）
-export function partBounds(part, chunkSize) {
-  const start = part.idx * chunkSize;
-  return { start, end: start + part.size - 1, size: part.size };
-}
-
-// 缺失分片导致的空洞检测：用来在转发前确认元数据完整。
-export function missingParts(parts, chunkCount) {
-  const seen = new Set(parts.map((p) => p.idx));
-  const missing = [];
-  for (let i = 0; i < chunkCount; i++) if (!seen.has(i)) missing.push(i);
-  return missing;
-}

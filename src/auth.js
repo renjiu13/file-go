@@ -2,7 +2,7 @@
 //
 // 约定：
 //   - 只有同时配置了 PASSWORD_HASH 与 SESSION_SECRET 才算“启用了登录”；
-//     没配就是完全敞开。
+//     没配时任何能访问 NAS 的人都可以读写，公网部署务必设置登录。
 //   - 启用登录后默认是“私有站点”：首页、列表、目录树、文件预览都要登录才能看；
 //     设 PUBLIC_READ=1 可回到旧的“公开文件列表”模式（读公开，只保护写）。
 //   - 写操作（上传/改名/删除/移动/复制）必须带有效会话与 CSRF 头。
@@ -84,10 +84,20 @@ async function pbkdf2(password, salt, iterations, length) {
 }
 
 // 定长比较：长度不同也要跑完整轮，避免用耗时泄露信息
-export function timingSafeEqual(a, b) {
+function timingSafeEqual(a, b) {
   const len = Math.max(a.length, b.length);
   let diff = a.length ^ b.length;
   for (let i = 0; i < len; i++) diff |= (a[i] || 0) ^ (b[i] || 0);
+  return diff === 0;
+}
+
+// 字符串版本供 WebDAV Basic 认证与中继密钥使用（按 UTF-16 码元比较，支持中文口令）
+export function timingSafeEqualString(a, b) {
+  const x = String(a);
+  const y = String(b);
+  const len = Math.max(x.length, y.length);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < len; i++) diff |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0);
   return diff === 0;
 }
 
@@ -153,7 +163,7 @@ export function readCookie(request, name) {
   return null;
 }
 
-export function readSessionToken(request) {
+function readSessionToken(request) {
   return readCookie(request, SESSION_COOKIE);
 }
 

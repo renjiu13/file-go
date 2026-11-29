@@ -9,7 +9,7 @@ const MEM_TTL_MS = 45 * 60 * 1000;
 const mem = new Map(); // fileId -> { path, exp }
 
 function cacheKey(fileId) {
-  return 'https://tg-file-store.internal/file-path/' + encodeURIComponent(fileId);
+  return 'https://file-go.internal/file-path/' + encodeURIComponent(fileId);
 }
 
 function getCache() {

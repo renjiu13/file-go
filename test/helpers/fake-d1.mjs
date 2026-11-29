@@ -4,7 +4,7 @@ import { installRelay, RELAY_BASE } from './relay-stub.mjs';
 
 // 测试用的 D1：直接复用 NAS 的 node:sqlite 驱动，只是换成内存库。
 // db 是原生句柄，测试需要绕过 shim 直接查表时用它。
-export function fakeD1() {
+function fakeD1() {
   return openSqliteD1(':memory:');
 }
 

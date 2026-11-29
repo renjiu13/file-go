@@ -4,6 +4,18 @@
 
 运行时拆成两半：**NAS 只跑控制面**（页面/API/本地 SQLite 文件，**不再依赖 D1**），**所有 Telegram 流量只走无状态 Worker 中继**——因为 NAS 连不上 Telegram，只能连 Worker。旧的 Cloudflare Workers + D1 单体版本保留在 `d1-legacy` 分支。
 
+## 🚀 快速开始
+
+需要：一个 Telegram Bot、一个私有频道，以及能访问 Cloudflare 的 NAS（Node ≥ 22.13 或 Docker）。
+
+1. **部署 Worker 中继**：按下方「① Worker 中继」创建 Bot/频道，设置 `BOT_TOKEN`、`CHAT_ID`，先 `npx wrangler deploy` 拿到 Worker 地址。
+2. **生成 NAS 配置**：在项目目录运行 `npm run setup`，填入 Worker 地址；`RELAY_KEY` 可以留空自动生成，登录密码也在这里设置。脚本会写好 `.env`。
+3. **同步中继密钥**：打开 `.env` 复制 `RELAY_KEY`，在 Worker 项目执行 `npx wrangler secret put RELAY_KEY`。
+4. **启动 NAS**：`npm start`，或 `docker compose up -d --build`。浏览器打开 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`）。
+5. **回填 NAS_URL**：把 NAS 的公网地址填进 `wrangler.toml` 的 `NAS_URL`，再执行一次 `npx wrangler deploy`，Bot 文件入库才会通。
+
+端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。
+
 ## ✨ 核心特性
 
 - **16 MiB 分片存储**：每个分片单独作为一条 Telegram 消息保存，文件大小不再受 Bot API 单文件 20 MB 下载上限约束（网页端可上传到 1 TiB）。
@@ -60,6 +72,7 @@ src/
   relay.js            ★ Worker 中继入口：上传/下载/删消息/发消息/Webhook 转发
   relay-client.js     NAS 侧客户端：带 X-Relay-Key 调中继
   index.js            NAS 路由分发、Webhook 密钥校验
+  config.js           环境变量默认值、校验与中继地址规范化
   auth.js             会话 Cookie 签名、PBKDF2 口令校验、CSRF 判断
   range.js            Range 解析、分片映射
   telegram.js         Bot API 原语（仅中继 Worker 打包使用）
@@ -99,24 +112,31 @@ src/
     contextmenu.js    自定义右键菜单
     app.js            路由、状态、API 封装与入口
     icons.js          文件夹/文件 SVG 图标
+    util.js           页面共用的 sleep / SHA-256
     login.js          登录页
 test/                 断言脚本，node 直接跑，不依赖测试框架
+  run.mjs             自动发现并逐个运行 *.test.mjs
   helpers/            node:sqlite 驱动、假 Telegram、断言计数
   fixtures/           命名规则共享向量
-  *.test.mjs          共 735 条断言
+  *.test.mjs          共 759 条断言
 scripts/
+  setup.mjs           交互式生成 .env（中继、登录密码）
   dev-harness.mjs     假 Telegram + 内存库：NAS 8791、中继 8792
   check-inline.mjs    编译页面内联脚本，兜住语法/转义错误
+  hash-password.mjs   生成 PASSWORD_HASH / SESSION_SECRET（输出已带单引号）
+  import-legacy.mjs   把旧 D1 导出的 SQL 导入 NAS 的 SQLite
 server.mjs            NAS 入口：Node HTTP → 应用 fetch，带反代头与定时清理
 .env.example          NAS 配置模板（RELAY_URL / RELAY_KEY / 登录 …）
-Dockerfile            容器镜像，数据卷挂 /data
+Dockerfile            容器镜像（node:22-alpine），数据卷挂 /data
 docker-compose.yml    一条命令起服务
+.dockerignore         构建镜像时排除 .env、data、node_modules 等
 ```
 
 ## 🧪 本地开发与测试
 
 ```bash
-npm test          # 命名 / 图标 / 登录 / Range / 数据层 / 驱动 / 中继 / 上传 / 下载 / 元数据 / 分享 / WebDAV / Webhook / Cron，共 735 条断言
+npm run setup     # 交互式生成 .env（首次部署推荐）
+npm test          # 自动运行 test/*.test.mjs：命名 / 图标 / 登录 / Range / 数据层 / 驱动 / 中继 / 上传 / 下载 / 元数据 / 分享 / WebDAV / Webhook / Cron / 健康检查
 npm run check     # 编译页面内联脚本
 npm start         # NAS 入口：读 .env，跑在 http://127.0.0.1:8080，本地 SQLite 文件
 npm run harness   # 本地夹具：NAS http://127.0.0.1:8791 + 中继 http://127.0.0.1:8792，假 Telegram + 内存库
@@ -130,7 +150,7 @@ NAS 入口在进程内每 5 分钟跑一次清理，Worker 中继无 Cron、无 
 
 ## 🔐 登录与权限
 
-- **只有同时配置 `PASSWORD_HASH` 和 `SESSION_SECRET` 才启用登录**；什么都不配就是完全敞开，页面、列表、上传都能用。
+- **只有同时配置 `PASSWORD_HASH` 和 `SESSION_SECRET` 才启用登录**。两项都不配时，任何能访问本站的人都能浏览、上传和删除；公网部署请务必运行 `npm run setup` 设置密码（向导默认启用登录）。
 - **启用登录后默认是私有站点**：首页、`/api/list`、`/api/tree`、`/file/:id` 都要登录才能看，未登录访问首页会 302 跳到 `/login?next=…`。
 - **想要公开文件列表**：加变量 `PUBLIC_READ="1"` 回到“读公开、只保护写”的模式，列表和预览任何人可访问。
 - **回收站只有登录可见**：启用登录后，未登录访问 `/api/trash` 返回 401，页面上的回收站按钮也只对登录用户显示。
@@ -156,26 +176,26 @@ node scripts/hash-password.mjs "你的密码"   # 同时生成 PASSWORD_HASH 与
 
 ## 🗂️ WebDAV（/dav）
 
-挂载点固定为 `https://<域名>/dav`，用 Basic 认证，默认用户名和口令都是 `filego`：
+挂载点固定为 `https://<域名>/dav`，用 Basic 认证。**默认不启用**：NAS 的 `.env` 里同时设置 `WEBDAV_USER` 与 `WEBDAV_PASS` 后才会工作；两项都留空时 `/dav` 返回 503，只设一项启动时会告警且仍然 503。
 
 ```bash
 # Windows 资源管理器 / macOS Finder 都能直接加这个地址
 \\<域名>@SSL\dav            # Windows 里也可以“映射网络驱动器”
 https://<域名>/dav         # macOS Finder：前往 → 连接服务器
 
-# 命令行
-curl -u filego:filego -X PROPFIND -H 'Depth: 1' https://<域名>/dav/
-curl -u filego:filego -T note.txt https://<域名>/dav/docs/note.txt
-curl -u filego:filego https://<域名>/dav/docs/note.txt
+# 命令行（用户名/口令换成你在 .env 里设的值）
+curl -u <WEBDAV_USER>:<WEBDAV_PASS> -X PROPFIND -H 'Depth: 1' https://<域名>/dav/
+curl -u <WEBDAV_USER>:<WEBDAV_PASS> -T note.txt https://<域名>/dav/docs/note.txt
+curl -u <WEBDAV_USER>:<WEBDAV_PASS> https://<域名>/dav/docs/note.txt
 ```
 
-- 覆盖默认口令：NAS 的 `.env` 里设 `WEBDAV_USER` / `WEBDAV_PASS`（两者都建议改，默认值只是让挂载能跑通）。
 - 支持 `OPTIONS / PROPFIND / PROPPATCH / GET / HEAD / PUT / MKCOL / DELETE / MOVE / COPY / LOCK / UNLOCK`，Finder、Windows 资源管理器、rclone 这类客户端都能挂载、改文件、拖拽。
 - **PUT 上限 16 MiB**（正好一个分片，流式经中继转发 Telegram，不占服务端内存）；更大的文件返回 `413`，请用网页端分片上传。
 - 覆盖同名文件 = 旧节点进回收站 + 新节点上线，和网页端行为一致。
 - `LOCK/UNLOCK` 只回最小可用响应，**不持久化锁**：适合单用户改文件，不适合多人协作编辑。
 - 读写都走 `nodes` 表，所以 WebDAV 与网页端看到的是同一份目录树；WebDAV 上传的文件同样能右键「公开分享」。
 - WebDAV 的 Basic 口令独立于网页登录（`PASSWORD_HASH`）；**务必只在 HTTPS 下使用**，Basic 认证是明文口令。
+- **Windows 只接受 HTTPS 挂载**：WebClient 服务默认拒绝 `http://` 地址，直连 `http://<NAS>:8089/dav` 会失败；请走 Cloudflare Tunnel 或带证书的反代。不建议改注册表放开 HTTP。
 
 ## 🚀 部署（Worker 中继 + NAS）
 
@@ -192,6 +212,8 @@ npx wrangler secret put RELAY_KEY        # 生成一串随机值，如 openssl r
 npx wrangler secret put WEBHOOK_SECRET   # 可选：setWebhook 的 secret_token
 ```
 
+`RELAY_KEY` 生成后自己存好（密码管理器 / NAS 的 `.env`）：`wrangler secret` **不能读回**，丢了只能重设，并同步改 NAS。轮换时两边一起换，否则 NAS 的请求和 Worker 的 Webhook 转发都会 401。
+
 3. 编辑 `wrangler.toml`：`[vars]` 里填 `CHAT_ID`，`NAS_URL` 先留空（NAS 起来后再填），然后 `npx wrangler deploy`，记下 Worker 域名。
 4. 把 Webhook 绑到 **Worker 域名**（不是 NAS）：
 
@@ -199,17 +221,23 @@ npx wrangler secret put WEBHOOK_SECRET   # 可选：setWebhook 的 secret_token
 https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=https://<worker 域名>/webhook&secret_token=<WEBHOOK_SECRET>
 ```
 
-消息流：Telegram → Worker `/webhook`（校验 secret）→ 转发 `NAS_URL/webhook`（附加 `X-Relay-Key`）。Worker 同时提供 `/relay/upload`、`/relay/file/:fileId`、`/relay/delete`、`/relay/text`，全部要求 `X-Relay-Key` 且与 `RELAY_KEY` 一致。
+消息流：Telegram → Worker `/webhook`（校验 secret）→ 转发 `NAS_URL/webhook`（附加 `X-Relay-Key`）。Worker 同时提供 `/relay/upload`、`/relay/file/:fileId`、`/relay/delete`、`/relay/text`、`/relay/ping`，全部要求 `X-Relay-Key` 且与 `RELAY_KEY` 一致。
 
 ### ② NAS 控制面
 
-1. 生成登录口令 `node scripts/hash-password.mjs "你的密码"`，连同中继信息写进 `.env`（参考 `.env.example`）：
+1. 生成配置（推荐）：
+
+```bash
+npm run setup
+```
+
+向导会依次询问 Worker 地址、`RELAY_KEY`（留空自动生成）和登录密码，然后写出 `.env`；已有 `.env` 会先备份。也可以手动复制 `.env.example`，用 `node scripts/hash-password.mjs "你的密码"` 生成登录项：
 
 ```bash
 RELAY_URL=https://<worker 域名>    # 上面记下的地址
 RELAY_KEY=<与 wrangler secret 相同的值>
-PASSWORD_HASH=...
-SESSION_SECRET=...
+PASSWORD_HASH='pbkdf2-sha256$...'  # 含 $，必须用单引号包住，否则 compose 会当变量替换
+SESSION_SECRET='...'
 ```
 
 NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
@@ -217,19 +245,41 @@ NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
 2. 启动，二选一：
 
 ```bash
-npm start                      # 直接跑（Node ≥ 22.13）
-
-docker compose up -d --build   # 或容器，数据在 ./data 卷
+npm start                          # 直接跑（Node ≥ 22.13；默认只听 127.0.0.1:8080，要给局域网访问加 HOST=0.0.0.0）
+docker compose up -d --build       # 或容器，数据在 ./data 卷；宿主机 8089 → 容器 8080
 ```
 
-3. 对外提供 HTTPS：推荐用 Cloudflare Tunnel 把 `127.0.0.1:8080` 挂到自己的域名；Nginx/Caddy 反代也可以，记得透传 `Host` 与 `X-Forwarded-Proto`（登录 Cookie 的 `Secure` 靠它判断）。
-4. 把这个公网地址填回 `wrangler.toml` 的 `NAS_URL`，`npx wrangler deploy` 再部署一次——Bot 入口的 Webhook 转发就通了。
+启动时会先做配置自检，**配置错误直接退出（exit 1）**并给出具体原因：
+
+- `RELAY_URL` / `RELAY_KEY` 缺失，或 `RELAY_URL` 不是合法 http(s) 地址；
+- `PASSWORD_HASH` 与 `SESSION_SECRET` 只设了一个；
+- `PASSWORD_HASH` 格式不合法（常见原因是 compose 把 `$` 吃掉了，按上面加单引号）；
+- `WEBDAV_USER` / `WEBDAV_PASS` 只设了一个（仅告警，WebDAV 不启用）。
+
+之后会 `GET /relay/ping` 探测中继：连不上、401（密钥不一致）、非 2xx 都只**打印诊断并继续启动**，请求时会重试。容器设置了 `restart: on-failure:5`，配置错误最多重试 5 次就停，不会无限重启刷日志。看日志：`docker compose logs -f file-go`。
+
+3. 选择对外访问方式（三选一）：
+
+| 方式 | 地址 | 要点 |
+|---|---|---|
+| 局域网直连 | `http://<NAS IP>:8089` | 最简单；无 HTTPS，登录 Cookie 不带 Secure，WebDAV/Windows 挂载不可用 |
+| Cloudflare Tunnel | `https://file.example.com` | 服务类型选 **HTTP**，地址填 `http://localhost:8089`（compose；`npm start` 默认 8080）。选 HTTPS 且源站是明文 HTTP 会 **502** |
+| Nginx / Caddy 反代 | `https://file.example.com` | 透传 `Host` 与 `X-Forwarded-Proto`（登录 Cookie 的 `Secure` 靠它判断） |
+
+4. 把这个公网地址填回 `wrangler.toml` 的 `NAS_URL`，`npx wrangler deploy` 再部署一次——Bot 入口的 Webhook 转发就通了（`NAS_URL` 必须是 Worker 能访问的地址，末尾带不带 `/` 都行）。
+
+5. 健康检查：
+
+```bash
+curl http://127.0.0.1:8089/healthz        # 不需要登录；DB 可用返回 200，否则 503
+curl -H "X-Relay-Key: $RELAY_KEY" https://<worker 域名>/relay/ping   # 中继鉴权与连通性
+```
 
 数据只有一个文件：`data/filego.sqlite`（容器内是 `/data` 卷），备份它即可。
 
 ### ☁️ 旧方案：Cloudflare Workers + D1
 
-旧代码完整保留在 `d1-legacy` 分支：`wrangler.toml` 里填 D1 的 `database_id`，`npx wrangler secret put BOT_TOKEN / CHAT_ID`（可选 `WEBHOOK_SECRET`），然后 `npx wrangler deploy`。首次请求会自动建表并迁移旧库（见下）。
+旧代码完整保留在 `d1-legacy` 分支：`wrangler.toml` 里填 D1 的 `database_id` 与 `CHAT_ID`，`npx wrangler secret put BOT_TOKEN`（可选 `WEBHOOK_SECRET`），然后 `npx wrangler deploy`。该分支首次请求会自动建表并迁移旧库；已有数据搬到 NAS 用下面「旧库迁移」的导出/导入流程。
 
 > 注意：Dashboard 里加的“变量”每次部署都会被 `[vars]` 覆盖，密钥一律用 `wrangler secret put` 或 Dashboard 的 Secrets 区。
 
@@ -239,24 +289,42 @@ docker compose up -d --build   # 或容器，数据在 ./data 卷
 > `Uncaught ReferenceError: __name is not defined`，整页白屏。`npm run check` 会用 keepNames
 > 打包一次并校验这个引用，`npm test` 不覆盖它。
 
-## 🔁 旧库迁移
+## 🔁 旧库迁移（从 Cloudflare D1 到 NAS SQLite）
 
-首次 `initSchema` 会把旧的 `files` / `dirs` 表迁移进 `nodes` / `file_parts`：
+旧的 D1 单体现在只存在于 `d1-legacy` 分支。换到 NAS 后按下面步骤搬一次数据：
 
-- 只迁移**未删除**的旧数据；旧回收站内容保留在原表，不再出现在新界面。
-- 每个旧文件变成单分片节点：`chunk_size = size`、`chunk_count = 1`，并写入一条 `file_parts`（`message_id`、`sha256` 为 `NULL`）。
-- 旧文件 id 若符合 10–16 位字母数字则原样保留，旧链接继续可用。
-- 迁移标记写在 `meta` 表（`legacy_migrated_v1`），迁移失败不会留下标记，下次请求重试。
-- 迁移后代码不再区分新旧路径。
+```bash
+# 1. 在 d1-legacy 分支导出整库 SQL 文本
+git switch d1-legacy
+npx wrangler d1 export <数据库名> --remote --output legacy.sql
+git switch main
+
+# 2. 停服务后导入；目标库必须不存在（默认 data/filego.sqlite）
+docker compose stop file-go
+node scripts/import-legacy.mjs legacy.sql      # 或 npm run import:legacy -- legacy.sql
+docker compose start file-go
+```
+
+脚本直接执行 SQL 转储，再跑一遍 `initSchema` 补齐结构，最后打印目录/文件数量。几点注意：
+
+- **导入前先停 NAS 服务**，脚本会拒绝覆盖已有数据库；导入失败会自动删掉新建的库和 `-wal`/`-shm`，可以重试。
+- 只迁移**未删除**的数据；旧回收站（`is_deleted = 1`）保留在转储里但不导入，网页里看不到。
+- 每个旧文件变成单分片节点：`chunk_size = size`、`chunk_count = 1`，并写入一条 `file_parts`（`message_id`、`sha256` 为 `NULL`）；旧文件 id 若符合 10–16 位字母数字则原样保留，旧链接继续可用。
+- 迁移标记写在 `meta` 表（`legacy_migrated_v1`），重复执行不会再迁移一遍。
+- **导入成功后删掉 `legacy.sql`**：它包含全部目录与文件元数据，和数据库本身同等敏感；导出遗留的 `*.empty` 也一并删除。`legacy.sql` / `legacy-*.sql` / `*.empty` 已加入 `.gitignore`，不要提交。
+- 旧 Worker 的 `SESSION_SECRET` 已无用（登录在 NAS 上），确认迁移完成后可删：`npx wrangler secret delete SESSION_SECRET`。
 
 ## ⚠️ 注意事项
 
 - **20 MB 硬限制只针对 Bot 入口**：网页上传走分片，不受此限；但 Bot 收到的文件受 `getFile` 20 MB 限制，超过会回复提示改用网页端。
 - **直链下载不再截断**：NAS 上整段响应会把文件逐片从 Worker 拉通转发，`206` 只出现在 Range 请求或分片缺失时；视频拖动进度条仍然只取所需小段。
-- **中继密钥两端必须一致**：Worker 未设 `RELAY_KEY` 时 `/relay/*` 一律 401（fail-closed），NAS 的 `RELAY_KEY` 不一致则上传/下载/删除全部失败；换密钥两边一起换。
+- **中继密钥两端必须一致**：Worker 未设 `RELAY_KEY` 时 `/relay/*` 一律 401（fail-closed），NAS 的 `RELAY_KEY` 不一致则上传/下载/删除全部失败；`wrangler secret` 读不回旧值，轮换时两边一起换，启动日志里的 `/relay/ping` 401 就是两边不一致的信号。
+- **Worker 报 546 / 750 先看 `npx wrangler tail`**：`546` 多是 Worker 资源超限，`750` 多是 Webhook 转发失败；常见根因是 `NAS_URL` 没填、地址写错，或 NAS 暂时不可达导致 Telegram 反复重投。改完 `NAS_URL` 记得重新 `npx wrangler deploy`。
+- **隧道上传受 Cloudflare 大小限制**：免费套餐单请求体上限约 100 MB。网页上传每片 16 MiB、WebDAV PUT 超过 16 MiB 直接 413，正常使用不会触发；如果绕过网页端手工发大请求，需要自己分片。
 - **不做整文件哈希**：`crypto.subtle.digest` 不支持流式哈希，逐片校验已能发现传输错误。
+- **`node:sqlite` 的实验警告已屏蔽**：`npm start` 与 Dockerfile 都带 `--disable-warning=ExperimentalWarning`，只影响这条提示，不影响数据库行为。
 - **目录同名不支持替换**：目录冲突只提供「保留两者 / 跳过」。
 - **回收站只恢复顶层项**：删除目录后整棵子树共享 `trash_id`，恢复目录会一起恢复；子项不能单独恢复。
 - **孤儿分片清理不保证 100%**：`deleteMessage` 受 Bot 权限与消息时效限制，删不掉的消息仍会从待删队列移除，接受少量残留。
-- **批量操作上限 8 项**：沿用 D1 时代的查询预算，保持不变以兼容旧方案。
+- **批量操作上限 8 项**：前端自动分批，避免单个请求长时间占用连接。
 - **备份**：所有元数据都在 `data/filego.sqlite` 一个文件里（WAL 模式，运行中拷贝请连同 `-wal`/`-shm` 或先停服务）。

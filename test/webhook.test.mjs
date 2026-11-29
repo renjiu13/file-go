@@ -131,6 +131,11 @@ function docMsg(fields = {}) {
   t.eq(wrong.status, 403, 'wrong relay key 403');
   const ok = await post(env, docMsg({ fileId: 'sec3' }));
   t.eq(ok.status, 200, 'correct relay key 200');
+
+  // NAS 没配置 RELAY_KEY 时也不该敞开 webhook（fail-closed）
+  const { env: noKeyEnv } = await envFor({ RELAY_KEY: undefined });
+  const noKey = await post(noKeyEnv, docMsg({ fileId: 'sec4' }));
+  t.eq(noKey.status, 403, 'unconfigured relay key still 403');
 }
 
 t.done();

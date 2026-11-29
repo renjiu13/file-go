@@ -51,6 +51,7 @@ async function handleUpload(env, request, url) {
     if (err.telegramStatus === 429) {
       return json({ error: 'Telegram 限流，请稍后重试' }, 429, { 'Retry-After': String(err.retryAfter || 5) });
     }
+    console.error('中继上传失败:', err.telegramStatus || err.message || err);
     return json({ error: err.message || 'Telegram 上传失败' }, 502);
   }
 }
@@ -71,9 +72,11 @@ async function handleDownload(env, request, fileId) {
       res = await fetchFile(env, fileId, range);
     }
   } catch (err) {
+    console.error('中继下载失败:', err.message || err);
     return json({ error: 'Telegram 下载失败: ' + (err.message || err) }, 502);
   }
   if (res.status !== 200 && res.status !== 206) {
+    console.error('中继下载失败: Telegram HTTP ' + res.status, 'file=' + fileId);
     return json({ error: 'Telegram 下载失败: ' + res.status }, 502);
   }
 
@@ -129,6 +132,7 @@ async function handleWebhook(env, request) {
       headers: { 'Content-Type': 'application/json', 'X-Relay-Key': String(env.RELAY_KEY || '') },
       body,
     });
+    if (!res.ok) console.error('转发到 NAS 失败: HTTP ' + res.status + ' ' + nas);
     return new Response(res.body, {
       status: res.status,
       headers: {
@@ -138,6 +142,7 @@ async function handleWebhook(env, request) {
     });
   } catch (err) {
     // 返回非 2xx 让 Telegram 稍后重试
+    console.error('转发到 NAS 失败: ' + (err.message || err) + ' ' + nas);
     return json({ error: '转发到 NAS 失败: ' + (err.message || err) }, 502);
   }
 }
@@ -159,6 +164,8 @@ export default {
       }
 
       if (!authOk(env, request)) return json({ error: 'unauthorized' }, 401);
+
+      if (method === 'GET' && pathname === '/relay/ping') return json({ ok: true });
 
       const m = pathname.match(RE_FILE);
       if (m && (method === 'GET' || method === 'HEAD')) {

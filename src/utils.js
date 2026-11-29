@@ -6,7 +6,7 @@ export const MAX_SIZE = 20 * 1024 * 1024;
 export const DEFAULT_CHUNK_SIZE = 16 * 1024 * 1024;
 
 // 短 ID 长度：16 位 base62，足够避免碰撞；旧的 10 位 ID 仍可访问
-export const ID_LENGTH = 16;
+const ID_LENGTH = 16;
 
 // 返回 JSON 响应
 export function json(data, status = 200, headers = {}) {

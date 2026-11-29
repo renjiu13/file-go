@@ -105,7 +105,7 @@ export async function uploadPartToChannel(env, stream, size, filename, boundary)
   return { fileId: doc.file_id, messageId: data.result.message_id };
 }
 
-export function escapeFilename(name) {
+function escapeFilename(name) {
   return String(name || 'part.bin').replace(/["\\\r\n]/g, '_').slice(0, 200);
 }
 

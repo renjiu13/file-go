@@ -2,11 +2,18 @@ services:
   file-go:
     build: .
     container_name: file-go
-    restart: unless-stopped
-    # 只绑回环，由 Cloudflare Tunnel / 反代对外；需要局域网直连再改成 "8080:8080"
+    # 配置错误时最多重试 5 次再停，避免缺 .env 时无限重启刷日志
+    restart: on-failure:5
+    # 宿主机 8089 → 容器 8080。只想给本机反代/隧道用时改成 "127.0.0.1:8089:8080"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "8089:8080"
     volumes:
       - ./data:/data
     env_file:
       - .env
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

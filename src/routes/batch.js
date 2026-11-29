@@ -1,5 +1,5 @@
 // 批量操作：前端生成清单，这里逐项执行并返回逐项结果。
-// 免费版每次调用最多 50 次 D1 查询，所以单次批量上限压到 8 项，前端自动分批。
+// 单次批量最多 8 项，前端会自动分批，避免单个请求长时间占用连接。
 
 import { json } from '../utils.js';
 import { copyNode, moveNode, restoreNode, softDeleteStmt } from '../db/nodes.js';

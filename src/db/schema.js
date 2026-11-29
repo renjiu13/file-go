@@ -88,7 +88,7 @@ export function __resetSchemaCache() {
 }
 
 // 老库的 nodes 表由 CREATE TABLE IF NOT EXISTS 建立，新增的列不会被补上，
-// 这里单独 ALTER 一次；列已存在时 D1 报 duplicate column，忽略即可。
+// 这里单独 ALTER 一次；列已存在时忽略 duplicate column 错误。
 async function ensureShareColumn(env) {
   try {
     await env.DB.prepare('ALTER TABLE nodes ADD COLUMN share_token TEXT').run();
@@ -228,7 +228,7 @@ async function migrateLegacyRows(env) {
     );
   }
 
-  // D1 单条 batch 里的语句数没有硬性小上限，但分成小块更稳
+  // 分成小块执行，避免一次性构造过大的语句列表
   for (let i = 0; i < fileStmts.length; i += 40) {
     await env.DB.batch(fileStmts.slice(i, i + 40));
   }

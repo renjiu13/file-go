@@ -12,7 +12,11 @@ const tg = installTelegram();
 
 async function envFor(extra) {
   __resetPathCache();
-  const { env, db } = fakeEnv({ BOT_TOKEN: 'tok', CHAT_ID: '-100', ...(extra || {}) });
+  const { env, db } = fakeEnv({
+    BOT_TOKEN: 'tok', CHAT_ID: '-100',
+    WEBDAV_USER: 'filego', WEBDAV_PASS: 'filego',
+    ...(extra || {}),
+  });
   await kv.initSchema(env);
   return { env, db };
 }
@@ -66,6 +70,15 @@ const putBody = (bytes) => Uint8Array.from(bytes);
     headers: { Authorization: 'Basic ' + Buffer.from('alice:s3cret').toString('base64') },
   });
   t.eq(okCustom.status, 207, 'custom creds accepted');
+
+  // 未配置凭据：整个 /dav 关闭，不再使用 filego/filego 默认口令
+  const disabled = await envFor({ WEBDAV_USER: '', WEBDAV_PASS: '' });
+  t.eq((await dav(disabled.env, '/dav/', { method: 'PROPFIND' })).status, 503, 'unconfigured DAV is disabled');
+  t.eq((await dav(disabled.env, '/dav/', { method: 'PROPFIND', auth: null })).status, 503, 'disabled even without auth');
+
+  // 只配一项也视为未启用
+  const partial = await envFor({ WEBDAV_USER: 'alice', WEBDAV_PASS: '' });
+  t.eq((await dav(partial.env, '/dav/', { method: 'PROPFIND' })).status, 503, 'half-configured DAV is disabled');
 
   // /dav 之外不受影响
   t.eq((await worker.fetch(new Request('http://local/api/list?path='), env)).status, 200, 'other routes unaffected');
