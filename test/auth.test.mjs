@@ -136,12 +136,15 @@ t.ok(!toBase64Url(bytes).includes('+') && !toBase64Url(bytes).includes('/'), 'ba
   t.eq(lg.headers.get('Location'), '/', '跳转地址');
 }
 
-// --- 路由：启用登录 ---
+// --- 路由：启用登录（默认私有站点，首页与列表都要登录） ---
 {
   const { env } = await envFor();
-  t.eq((await call(env, '/')).status, 200, '启用登录：列表页公开可读');
-  t.eq((await call(env, '/api/list')).status, 200, '启用登录：API 读公开');
-  t.eq((await call(env, '/api/tree')).status, 200, '启用登录：目录树公开');
+  const home = await call(env, '/');
+  t.eq(home.status, 302, '启用登录：首页未登录跳登录页');
+  t.ok((home.headers.get('Location') || '').startsWith('/login?next='), '首页带上 next');
+  t.eq((await call(env, '/api/list')).status, 401, '启用登录：未登录列表 401');
+  t.eq((await call(env, '/api/tree')).status, 401, '启用登录：未登录目录树 401');
+  t.eq((await call(env, '/file/abc1234567')).status, 302, '启用登录：未登录文件预览跳登录页');
 
   const anon = await postJson(env, '/api/mkdir', { name: 'x' });
   t.eq(anon.status, 401, '未登录写操作 401');
@@ -178,9 +181,9 @@ t.ok(!toBase64Url(bytes).includes('+') && !toBase64Url(bytes).includes('/'), 'ba
   t.eq(list.dirs.map((d) => d.name), ['y'], '写入生效');
 
   const meAuthed = await (await call(env, '/api/me', { headers: { Cookie: ok.token } })).json();
-  t.eq(meAuthed, { auth: true, loggedIn: true, readLocked: false }, '/api/me 已登录');
+  t.eq(meAuthed, { auth: true, loggedIn: true, readLocked: true }, '/api/me 已登录');
   const meAnon = await (await call(env, '/api/me')).json();
-  t.eq(meAnon, { auth: true, loggedIn: false, readLocked: false }, '/api/me 未登录');
+  t.eq(meAnon, { auth: true, loggedIn: false, readLocked: true }, '/api/me 未登录');
 
   const loginPageAuthed = await call(env, '/login?next=/docs', { headers: { Cookie: ok.token } });
   t.eq(loginPageAuthed.status, 302, '已登录访问登录页跳转');
@@ -212,21 +215,21 @@ t.ok(!toBase64Url(bytes).includes('+') && !toBase64Url(bytes).includes('/'), 'ba
   t.eq(other.status, 200, '其他 IP 不受影响');
 }
 
-// --- 读也要求登录 ---
+// --- PUBLIC_READ=1：回到“公开文件列表”模式，读不锁、写仍要登录 ---
 {
-  const { env } = await envFor({ REQUIRE_LOGIN_FOR_READ: '1' });
-  const page = await call(env, '/');
-  t.eq(page.status, 302, '读锁定：页面跳登录');
-  t.ok((page.headers.get('Location') || '').startsWith('/login?next='), '带上 next');
-  t.eq((await call(env, '/api/list')).status, 401, '读锁定：API 401');
+  const { env } = await envFor({ PUBLIC_READ: '1' });
+  t.eq((await call(env, '/')).status, 200, 'PUBLIC_READ：首页公开');
+  t.eq((await call(env, '/api/list')).status, 200, 'PUBLIC_READ：列表公开');
+  t.eq((await call(env, '/api/tree')).status, 200, 'PUBLIC_READ：目录树公开');
+  t.ok((await call(env, '/file/abc1234567')).status !== 401, 'PUBLIC_READ：文件预览不被鉴权门拦截（404 也算放行）');
   const me = await (await call(env, '/api/me')).json();
-  t.eq(me.readLocked, true, '/api/me 报告读锁定');
-
+  t.eq(me, { auth: true, loggedIn: false, readLocked: false }, 'PUBLIC_READ：/api/me 报告未锁读');
+  // 写仍然要登录
+  const anon = await postJson(env, '/api/mkdir', { name: 'z' });
+  t.eq(anon.status, 401, 'PUBLIC_READ：未登录写仍 401');
   const ok = await login(env);
-  const authed = await call(env, '/api/list', { headers: { Cookie: ok.token } });
-  t.eq(authed.status, 200, '登录后可读');
-  const authedPage = await call(env, '/', { headers: { Cookie: ok.token } });
-  t.eq(authedPage.status, 200, '登录后可看页面');
+  const mk = await postJson(env, '/api/mkdir', { name: 'z' }, { Cookie: ok.token, 'X-File-Go-Csrf': '1' });
+  t.eq(mk.status, 200, 'PUBLIC_READ：登录后可写');
 }
 
 // --- 回收站只有登录可见 ---
@@ -249,13 +252,13 @@ t.ok(!toBase64Url(bytes).includes('+') && !toBase64Url(bytes).includes('/'), 'ba
   t.eq(res.status, 200, '未启用登录时 /api/trash 开放');
 }
 
-// --- webhook 不受登录影响（自带密钥校验） ---
+// --- webhook 不受登录影响（只校验中继密钥） ---
 {
   const { env } = await envFor();
   const res = await worker.fetch(
     new Request('http://local/webhook', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Relay-Key': 'test-relay-key' },
       body: JSON.stringify({ update_id: 1, message: { chat: { id: -100 }, text: 'hi' } }),
     }),
     env,

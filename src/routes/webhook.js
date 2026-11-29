@@ -8,7 +8,7 @@ import {
 } from '../db/nodes.js';
 import { findClash, uniqueName } from '../db/naming.js';
 import { addPart } from '../db/parts.js';
-import { sendText } from '../telegram.js';
+import { sendText } from '../relay-client.js';
 import { checkIdempotent } from '../db/idem.js';
 import { NO_STORE, originOf } from './common.js';
 

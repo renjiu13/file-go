@@ -1,0 +1,12 @@
+services:
+  file-go:
+    build: .
+    container_name: file-go
+    restart: unless-stopped
+    # 只绑回环，由 Cloudflare Tunnel / 反代对外；需要局域网直连再改成 "8080:8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    env_file:
+      - .env

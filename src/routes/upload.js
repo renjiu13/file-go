@@ -1,7 +1,8 @@
 // 分片上传：init → 若干 part → complete。
 //
-// Worker 在这里只做三件事：命名与冲突的权威判断、把请求体流式转给 Telegram、
+// NAS 在这里只做三件事：命名与冲突的权威判断、把分片转给中继 Worker、
 // 把 file_id/message_id 写进 file_parts。哈希由浏览器算好放在请求头里。
+// NAS 本身不接触 Telegram，分片由中继流式送进频道。
 
 import { DEFAULT_CHUNK_SIZE, json, sanitizeName } from '../utils.js';
 import {
@@ -19,7 +20,7 @@ import {
   softDeleteStmt,
 } from '../db/nodes.js';
 import { abortUpload, addPart, getPart, getParts } from '../db/parts.js';
-import { multipartLength, uploadPartToChannel } from '../telegram.js';
+import { uploadPart } from '../relay-client.js';
 import { conflictOpts, NO_STORE, readJson } from './common.js';
 
 export const UPLOAD_TTL_MS = 24 * 3600 * 1000;
@@ -149,13 +150,11 @@ export async function handlePart(env, request, id, idxRaw) {
 
   if (!request.body) return json({ error: '缺少分片内容' }, 400, NO_STORE);
 
-  const boundary = '----tgpart' + crypto.randomUUID().replace(/-/g, '');
   const filename = `${node.name}.part${idx}`;
-  const total = multipartLength(env, expected, filename, boundary);
 
   let uploaded;
   try {
-    uploaded = await uploadPartToChannel(env, request.body, total, filename, boundary);
+    uploaded = await uploadPart(env, request.body, expected, filename);
   } catch (err) {
     if (err.telegramStatus === 429) {
       return json({ error: 'Telegram 限流，请稍后重试' }, 429, {
@@ -163,7 +162,7 @@ export async function handlePart(env, request, id, idxRaw) {
         'Retry-After': String(err.retryAfter || 5),
       });
     }
-    return json({ error: err.message || '转发到 Telegram 失败' }, 502, NO_STORE);
+    return json({ error: err.message || '上传到 Telegram 失败' }, 502, NO_STORE);
   }
 
   try {

@@ -254,6 +254,7 @@ const putBody = (bytes) => Uint8Array.from(bytes);
   const { env } = await envFor({
     PASSWORD_HASH: await hashPassword('pw', 1000),
     SESSION_SECRET: 'sec',
+    PUBLIC_READ: '1',
   });
   // 网页登录启用后，WebDAV 仍用自己的 Basic 口令，不需要 Cookie
   const r = await dav(env, '/dav/sec.txt', { method: 'PUT', body: putBody([1, 2]) });

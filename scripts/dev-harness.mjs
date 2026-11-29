@@ -1,8 +1,9 @@
-// 本地端到端夹具：node:sqlite 当 D1，假 Telegram 当 Bot API，Worker 跑在 127.0.0.1:8791。
+// 本地端到端夹具：假 Telegram + 真实中继代码（127.0.0.1:8792）+ NAS（127.0.0.1:8791）。
 // 假 Telegram 支持分片下载与 Range，可直接演示断点、截断和视频拖动。
 import http from 'node:http';
 import * as kv from '../test/helpers/db.mjs';
 import worker from '../src/index.js';
+import relay from '../src/relay.js';
 import { fakeEnv } from '../test/helpers/fake-d1.mjs';
 import { installTelegram } from '../test/helpers/telegram-stub.mjs';
 import { hashPassword } from '../src/auth.js';
@@ -13,6 +14,10 @@ const AUTH = process.env.DEV_PASSWORD
   ? { PASSWORD_HASH: await hashPassword(process.env.DEV_PASSWORD), SESSION_SECRET: 'dev-harness-secret' }
   : {};
 const env = fakeEnv({ BOT_TOKEN: 'faketoken', CHAT_ID: '-1001234567890', ...AUTH }).env;
+const RELAY_PORT = 8792;
+const NAS_PORT = 8791;
+env.RELAY_URL = `http://127.0.0.1:${RELAY_PORT}`;
+env.RELAY_KEY = 'harness-relay-key';
 await kv.initSchema(env);
 
 const text = (s) => new TextEncoder().encode(s);
@@ -47,28 +52,29 @@ await seed(null, 'multi.txt', [
 const gone = await seed(old, 'inside.txt', [text('inside old-stuff\n')]);
 await kv.softDelete(env, gone);
 
-const server = http.createServer(async (req, res) => {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  const request = new Request('http://127.0.0.1:8791' + req.url, {
-    method: req.method,
-    headers: req.headers,
-    body: chunks.length ? Buffer.concat(chunks) : undefined,
+function listen(handler, port, label) {
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const request = new Request('http://127.0.0.1:' + port + req.url, {
+      method: req.method,
+      headers: req.headers,
+      body: chunks.length ? Buffer.concat(chunks) : undefined,
+    });
+    try {
+      const response = await handler.fetch(request, env, { waitUntil() {} });
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } catch (err) {
+      console.error(err);
+      res.writeHead(500);
+      res.end(String(err && err.stack));
+    }
   });
-  try {
-    const response = await worker.fetch(request, env, { waitUntil() {} });
-    res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
-  } catch (err) {
-    console.error(err);
-    res.writeHead(500);
-    res.end(String(err && err.stack));
-  }
-});
+  server.listen(port, '127.0.0.1', () => console.log(`${label} on http://127.0.0.1:${port}`));
+  return server;
+}
 
-server.listen(8791, '127.0.0.1', () =>
-  console.log(
-    'dev harness on http://127.0.0.1:8791' +
-      (process.env.DEV_PASSWORD ? '（已启用登录，口令取 DEV_PASSWORD）' : '（公开模式）'),
-  ),
-);
+listen(relay, RELAY_PORT, 'relay');
+listen(worker, NAS_PORT, 'dev harness' +
+  (process.env.DEV_PASSWORD ? '（已启用登录，口令取 DEV_PASSWORD）' : '（公开模式）'));

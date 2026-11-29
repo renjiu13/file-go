@@ -1,6 +1,5 @@
 // Range → 分片映射的纯函数边界用例。
 import {
-  MAX_SUBREQUESTS_PER_RESPONSE,
   parseRange,
   sliceParts,
   partBounds,
@@ -11,8 +10,6 @@ import { createAssert } from './helpers/assert.mjs';
 const t = createAssert();
 const SIZE = 10; // 4 + 4 + 2，最后一片不完整
 const CS = 4;
-
-t.eq(MAX_SUBREQUESTS_PER_RESPONSE, 42, 'budget constant');
 
 const R = (header, size = SIZE) => parseRange(header, size);
 t.eq(R('bytes=0-0'), { start: 0, end: 0 }, 'single byte');

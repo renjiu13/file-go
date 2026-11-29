@@ -2,9 +2,10 @@
 //
 // 约定：
 //   - 只有同时配置了 PASSWORD_HASH 与 SESSION_SECRET 才算“启用了登录”；
-//     没配就是完全敞开，与需求一致（本仓库默认是公开文件列表）。
-//   - 读默认公开（页面、列表、下载），写操作（上传/改名/删除/移动/复制）
-//     必须带有效会话与 CSRF 头；REQUIRE_LOGIN_FOR_READ=1 时读也要求登录。
+//     没配就是完全敞开。
+//   - 启用登录后默认是“私有站点”：首页、列表、目录树、文件预览都要登录才能看；
+//     设 PUBLIC_READ=1 可回到旧的“公开文件列表”模式（读公开，只保护写）。
+//   - 写操作（上传/改名/删除/移动/复制）必须带有效会话与 CSRF 头。
 //   - 口令只在 POST /api/login 里算一次 PBKDF2，其余请求只做 HMAC 校验。
 
 import { genShortId } from './utils.js';
@@ -20,7 +21,12 @@ export function authEnabled(env) {
 }
 
 export function readLocked(env) {
-  return String((env && env.REQUIRE_LOGIN_FOR_READ) || '') === '1';
+  // 未启用登录：永远不锁
+  if (!authEnabled(env)) return false;
+  // PUBLIC_READ=1：显式回到“公开文件列表”模式，读不锁
+  if (String((env && env.PUBLIC_READ) || '') === '1') return false;
+  // 默认：启用登录即要求登录才能浏览首页与列表
+  return true;
 }
 
 export function sessionTtlMs(env) {

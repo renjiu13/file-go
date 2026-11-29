@@ -1,0 +1,138 @@
+// Worker 中继：密钥鉴权、上传、按 file_id 下载（Range）、删消息、发文本、Webhook 转发。
+import relay from '../src/relay.js';
+import { fakeEnv } from './helpers/fake-d1.mjs';
+import { installTelegram } from './helpers/telegram-stub.mjs';
+import { createAssert } from './helpers/assert.mjs';
+
+const t = createAssert();
+const tg = installTelegram();
+
+const KEY = 'relay-key';
+const envFor = (extra = {}) => fakeEnv({ BOT_TOKEN: 'tok', CHAT_ID: '-100', RELAY_KEY: KEY, ...extra }).env;
+const call = (env, path, opts = {}) => relay.fetch(new Request('http://relay.test' + path, opts), env);
+const keyed = (extra) => Object.assign({ 'X-Relay-Key': KEY }, extra || {});
+
+// ---- 鉴权 ----
+{
+  const closed = envFor({ RELAY_KEY: '' });
+  const res = await call(closed, '/relay/text', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"text":"x"}',
+  });
+  t.eq(res.status, 401, 'no configured key → closed');
+
+  const env = envFor();
+  const wrong = await call(env, '/relay/delete', {
+    method: 'POST', headers: { 'X-Relay-Key': 'nope', 'Content-Type': 'application/json' }, body: '{"ids":[]}',
+  });
+  t.eq(wrong.status, 401, 'wrong key rejected');
+
+  t.eq((await call(env, '/')).status, 200, 'health page is open');
+}
+
+// ---- 上传 ----
+{
+  const env = envFor();
+  const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+  const res = await call(env, '/relay/upload?name=a.bin', {
+    method: 'POST',
+    headers: keyed({ 'Content-Length': '5', 'Content-Type': 'application/octet-stream' }),
+    body: bytes,
+  });
+  const data = await res.json();
+  t.eq(res.status, 200, 'upload ok');
+  t.ok(data.fileId && data.messageId, 'returns tg ids');
+  t.eq(Buffer.from(tg.state.files.get(data.fileId)).equals(Buffer.from(bytes)), true, 'bytes reached telegram');
+  t.ok(tg.state.contentLengthMismatch === false, 'multipart length matches');
+
+  const missing = await call(env, '/relay/upload', { method: 'POST', headers: keyed(), body: bytes });
+  t.eq(missing.status, 411, 'missing content-length 411');
+}
+
+// ---- 按 file_id 下载：Range、缓存失效重试、坏 id ----
+{
+  const env = envFor();
+  const bytes = Uint8Array.from({ length: 10 }, (_, i) => i + 1);
+  tg.addFile('relay_file_1', bytes);
+
+  const full = await call(env, '/relay/file/relay_file_1', { headers: keyed() });
+  t.eq(full.status, 200, 'full download ok');
+  t.eq(Buffer.from(await full.arrayBuffer()).equals(Buffer.from(bytes)), true, 'full bytes');
+
+  const ranged = await call(env, '/relay/file/relay_file_1', { headers: keyed({ Range: 'bytes=2-4' }) });
+  t.eq(ranged.status, 206, 'range ok');
+  t.eq(ranged.headers.get('Content-Range'), 'bytes 2-4/10', 'content-range passed through');
+  t.eq(Buffer.from(await ranged.arrayBuffer()).equals(Buffer.from([3, 4, 5])), true, 'range bytes');
+
+  const before = tg.state.downloads;
+  tg.failNext('download', 404);
+  const retried = await call(env, '/relay/file/relay_file_1', { headers: keyed({ Range: 'bytes=0-1' }) });
+  t.eq(retried.status, 206, 'stale path retried once');
+  t.eq(tg.state.downloads - before, 2, 'one failed + one retry');
+
+  const missing = await call(env, '/relay/file/no_such', { headers: keyed() });
+  t.eq(missing.status, 502, 'unknown file 502');
+}
+
+// ---- 删消息 ----
+{
+  const env = envFor();
+  const before = tg.state.calls.deleteMessage || 0;
+  const res = await call(env, '/relay/delete', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: JSON.stringify({ ids: [11, 12, 13] }),
+  });
+  t.eq((await res.json()).deleted, 3, 'deletes all ids');
+  t.eq((tg.state.calls.deleteMessage || 0) - before, 3, 'telegram delete calls');
+
+  tg.failNext('deleteMessage', 400);
+  const part = await call(env, '/relay/delete', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: JSON.stringify({ ids: [14, 15] }),
+  });
+  t.eq((await part.json()).deleted, 1, 'delete failure tolerated');
+}
+
+// ---- 发文本 ----
+{
+  const env = envFor();
+  const res = await call(env, '/relay/text', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: JSON.stringify({ text: '你好' }),
+  });
+  t.eq(res.status, 200, 'text ok');
+  t.eq(tg.state.messages[tg.state.messages.length - 1], '你好', 'text delivered');
+
+  const empty = await call(env, '/relay/text', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: '{}',
+  });
+  t.eq(empty.status, 400, 'empty text rejected');
+}
+
+// ---- Webhook：校验 secret 后转发到 NAS ----
+{
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url) === 'http://nas.test/webhook') {
+      seen.push({ body: await new Response(init.body).text(), key: new Headers(init.headers).get('X-Relay-Key') });
+      return Response.json({ ok: true, forwarded: true });
+    }
+    return realFetch(url, init);
+  };
+
+  const env = envFor({ NAS_URL: 'http://nas.test/', WEBHOOK_SECRET: 'wh' });
+  const update = JSON.stringify({ update_id: 1 });
+
+  const denied = await call(env, '/webhook', { method: 'POST', body: update });
+  t.eq(denied.status, 403, 'webhook secret required');
+  const ok = await call(env, '/webhook', {
+    method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 'wh' }, body: update,
+  });
+  t.eq(ok.status, 200, 'forwarded ok');
+  t.eq(seen.length, 1, 'nas received once');
+  t.eq(seen[0].body, update, 'body preserved');
+  t.eq(seen[0].key, KEY, 'relay key attached');
+
+  const noNas = await call(envFor(), '/webhook', { method: 'POST', body: update });
+  t.eq(noNas.status, 503, 'missing NAS_URL 503');
+  globalThis.fetch = realFetch;
+}
+
+t.done();

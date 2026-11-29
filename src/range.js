@@ -2,9 +2,6 @@
 //
 // 分片大小由文件记录（nodes.chunk_size）决定，只有最后一片可能更小。
 
-// 免费版每次调用 50 个子请求，留 8 个余量给 getFile/重试等。
-export const MAX_SUBREQUESTS_PER_RESPONSE = 42;
-
 // 解析 Range 头。返回 {start, end}、{unsatisfiable:true} 或 null（忽略，按整段处理）。
 // 只支持单段；多段 Range 取第一段（播放器和浏览器都只用单段）。
 export function parseRange(header, size) {

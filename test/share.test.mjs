@@ -163,7 +163,7 @@ const concat = (chunks) => Buffer.concat(chunks.map((c) => Buffer.from(c)));
 // ---- 启用登录后：分享是写操作，需会话 + CSRF；公开链接仍免登录 ----
 {
   const passwordHash = await hashPassword('hunter2', 1000);
-  const { env } = await envFor({ PASSWORD_HASH: passwordHash, SESSION_SECRET: 'secret-xyz' });
+  const { env } = await envFor({ PASSWORD_HASH: passwordHash, SESSION_SECRET: 'secret-xyz', PUBLIC_READ: '1' });
   const { id } = await seed(env, 'guarded.bin', [3]);
 
   t.eq((await post(env, '/api/share', { id })).status, 401, 'share create needs login');

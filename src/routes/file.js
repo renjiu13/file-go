@@ -1,19 +1,13 @@
-// 文件下载：Range → 分片映射，按子请求预算截断，流式转发。
+// 文件下载：Range → 分片映射，逐片经中继取回并流式转发。
 //
-// 免费版单次调用只有 50 个子请求。这里在写出响应头之前先把要用的 file_path 全部
-// 解析好（命中缓存不计子请求），算出这次最多能覆盖多少个分片；超出部分用 206
-// 的 Content-Range 表明只返回了一部分，浏览器会自动接着请求下一段。
+// NAS 不再受 Worker 的子请求预算限制：一次响应可以把需要的分片全部转完。
+// getFile 路径缓存与失效重试都在中继内部处理；分片元数据缺失时仍提前截断。
 
 import { guessMime, isInlineMime, json } from '../utils.js';
 import { getNode } from '../db/nodes.js';
 import { getParts } from '../db/parts.js';
-import {
-  getCachedFilePath,
-  invalidateCachedFilePath,
-  resolveFilePath,
-} from '../path-cache.js';
-import { MAX_SUBREQUESTS_PER_RESPONSE, parseRange, sliceParts } from '../range.js';
-import { downloadRange } from '../telegram.js';
+import { parseRange, sliceParts } from '../range.js';
+import { downloadPart } from '../relay-client.js';
 import { NO_STORE } from './common.js';
 
 function contentDisposition(name, inline) {
@@ -51,37 +45,24 @@ export async function handleManifest(env, id) {
   }, 200, NO_STORE);
 }
 
-// 按预算挑选本次要转发的分片。cost 里算上 getFile 未命中（2 次子请求）。
-async function planSlices(env, slices, parts) {
+// 分片缺失时到此为止；连续存在的分片全部列入本次响应
+function planSlices(slices, parts) {
   const plans = [];
-  let cost = 0;
   for (const slice of slices) {
     const part = parts[slice.idx];
     if (!part) break;
-    if (cost + 1 > MAX_SUBREQUESTS_PER_RESPONSE) break;
-    const resolved = await resolveFilePath(env, part.fileId);
-    const add = 1 + (resolved.cached ? 0 : 1);
-    if (cost + add > MAX_SUBREQUESTS_PER_RESPONSE && plans.length > 0) break;
-    cost += add;
-    plans.push({ slice, part, path: resolved.path });
+    plans.push({ slice, part });
   }
   return plans;
 }
 
-async function fetchWithRetry(env, plan) {
-  // plan.slice.start/end 是文件内的绝对偏移；Telegram 分片是独立文件，
-  // 请求时必须换算成片内偏移。
+async function fetchPart(env, plan) {
+  // plan.slice.offset 是文件内绝对偏移，换算出片内偏移再请求中继
   const from = plan.slice.offset;
   const to = from + plan.slice.length - 1;
-  let res = await downloadRange(env, plan.path, from, to);
-  if (res.status === 404 || res.status === 400 || res.status === 410 || res.status === 403) {
-    await invalidateCachedFilePath(env, plan.part.fileId);
-    const path = await getCachedFilePath(env, plan.part.fileId);
-    plan.path = path;
-    res = await downloadRange(env, path, from, to);
-  }
+  const res = await downloadPart(env, plan.part.fileId, from, to);
   if (res.status !== 200 && res.status !== 206) {
-    const err = new Error(`Telegram 下载失败: ${res.status}`);
+    const err = new Error(`中继下载失败: ${res.status}`);
     err.status = res.status;
     throw err;
   }
@@ -105,14 +86,14 @@ function buildBody(env, plans) {
             return;
           }
           current = plans[planIndex++];
-          const res = await fetchWithRetry(env, current);
+          const res = await fetchPart(env, current);
           if (!res.body) {
-            controller.error(new Error('Telegram 返回空响应'));
+            controller.error(new Error('中继返回空响应'));
             return;
           }
           reader = res.body.getReader();
           remaining = current.slice.length;
-          // Telegram 若不支持 Range 会回 200 整片，此时需要丢掉片内前缀
+          // 上游若不支持 Range 会回 200 整片，此时需要丢掉片内前缀
           skip = res.status === 200 ? current.slice.offset : 0;
         }
 
@@ -167,7 +148,7 @@ export async function handleFile(env, id, request, url) {
   return serveNode(env, node, request, url, {});
 }
 
-// 已经拿到节点的下载实现，/file/:id 与 /i/:share 共用（Range、预算、缓存一套逻辑）
+// 已经拿到节点的下载实现，/file/:id 与 /i/:share 共用（Range、截断一套逻辑）
 export async function serveNode(env, node, request, url, opts) {
   const options = opts || {};
   const parts = await getParts(env, node.id);
@@ -207,13 +188,7 @@ export async function serveNode(env, node, request, url, opts) {
     end = range ? range.end : size - 1;
   }
 
-  const slices = sliceParts(start, end, chunkSize);
-  let plans;
-  try {
-    plans = await planSlices(env, slices, parts);
-  } catch (err) {
-    return json({ error: '无法获取文件下载地址', detail: err.message }, 502, NO_STORE);
-  }
+  const plans = planSlices(sliceParts(start, end, chunkSize), parts);
   if (!plans.length) return json({ error: '不支持的分片布局' }, 416, NO_STORE);
 
   const truncatedEnd = plans[plans.length - 1].slice.end;

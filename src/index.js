@@ -61,9 +61,10 @@ const API_POST = {
   '/api/share': handleShareCreate,
 };
 
+// Webhook 只接受中继转发：Telegram 的 secret_token 已在中继校验过
 function webhookAllowed(env, request) {
-  if (!env.WEBHOOK_SECRET) return true;
-  return request.headers.get('X-Telegram-Bot-Api-Secret-Token') === env.WEBHOOK_SECRET;
+  if (!env.RELAY_KEY) return true;
+  return request.headers.get('X-Relay-Key') === env.RELAY_KEY;
 }
 
 // 未登录也能看的路径：登录页本身、公开分享、favicon
@@ -120,14 +121,14 @@ export default {
       }
 
       // --- 鉴权门：只在配置了 PASSWORD_HASH 时生效 ---
-      // 读默认公开（本仓库按“公开文件列表”使用），写必须登录 + CSRF；
-      // REQUIRE_LOGIN_FOR_READ=1 时读也要求会话。
+      // 默认是“私有站点”：首页、列表、目录树、文件预览都要登录；
+      // 设 PUBLIC_READ=1 才回到“读公开、只保护写”的模式。
       if (authEnabled(env)) {
         const session = await currentSession(env, request);
         const write = isWriteMethod(method);
         if (write && !session.ok) return unauthorized();
         if (write && !checkCsrf(request, url)) return csrfRejected();
-        // 回收站属于登录用户的私有内容，无论是否开启读锁定都要求会话
+        // 回收站属于登录用户的私有内容，无论是否开放读都要求会话
         if (!session.ok && pathname === '/api/trash') return unauthorized();
         if (!session.ok && readLocked(env) && !isPublicReadPath(pathname)) {
           if (pathname.startsWith('/api/')) return unauthorized();

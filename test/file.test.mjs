@@ -1,11 +1,10 @@
-// 下载路由：Range 映射、?part、file_path 缓存与失效重试、42 子请求预算截断。
+// 下载路由：Range 映射、?part、中继路径缓存，以及分片缺失时的截断。
 import worker from '../src/index.js';
 import { fakeEnv } from './helpers/fake-d1.mjs';
 import * as kv from './helpers/db.mjs';
 import { installTelegram } from './helpers/telegram-stub.mjs';
 import { createAssert } from './helpers/assert.mjs';
 import { __resetPathCache } from '../src/path-cache.js';
-import { MAX_SUBREQUESTS_PER_RESPONSE } from '../src/range.js';
 
 const t = createAssert();
 const tg = installTelegram();
@@ -110,35 +109,23 @@ async function seed(env, name, chunkSize, sizes, stubbed = true) {
   tg.state.ignoreRange = false;
 }
 
-// ---- 50 子请求预算：截断成 206，浏览器再接着要 ----
+// ---- 长文件一次返回全部：NAS 不再受子请求预算限制 ----
 {
   const { env } = await envFor();
   const sizes = Array.from({ length: 50 }, () => 1);
   const { id, chunks } = await seed(env, 'big.bin', 1, sizes);
+  const all = Buffer.concat(chunks.map((c) => Buffer.from(c)));
 
-  const before = tg.state.downloads;
-  const first = await call(env, `/file/${id}`, { headers: { Range: 'bytes=0-49' } });
-  t.eq(first.status, 206, 'truncated is 206');
-  t.eq(first.headers.get('Content-Range'), 'bytes 0-20/50', 'first slice stops at budget');
-  t.eq(first.headers.get('Content-Length'), '21', 'first slice length');
-  t.eq(Buffer.from(await first.arrayBuffer()).equals(Buffer.concat(chunks.slice(0, 21).map((c) => Buffer.from(c)))), true, 'first slice bytes');
-  t.ok(tg.state.downloads - before <= MAX_SUBREQUESTS_PER_RESPONSE, 'within subrequest budget');
+  const ranged = await call(env, `/file/${id}`, { headers: { Range: 'bytes=0-49' } });
+  t.eq(ranged.status, 206, 'range status');
+  t.eq(ranged.headers.get('Content-Range'), 'bytes 0-49/50', 'range covers all parts');
+  t.eq(ranged.headers.get('Content-Length'), '50', 'full length');
+  t.eq(Buffer.from(await ranged.arrayBuffer()).equals(all), true, 'all 50 parts streamed');
 
-  const second = await call(env, `/file/${id}`, { headers: { Range: 'bytes=21-49' } });
-  t.eq(second.headers.get('Content-Range'), 'bytes 21-41/50', 'second slice continues to budget');
-  t.eq(Buffer.from(await second.arrayBuffer()).equals(Buffer.concat(chunks.slice(21, 42).map((c) => Buffer.from(c)))), true, 'second slice bytes');
-
-  const third = await call(env, `/file/${id}`, { headers: { Range: 'bytes=42-49' } });
-  t.eq(third.headers.get('Content-Range'), 'bytes 42-49/50', 'third slice completes');
-  const rest = Buffer.from(await third.arrayBuffer());
-  t.eq(rest.length, 8, 'third slice length');
-  t.eq(rest.equals(Buffer.concat(chunks.slice(42).map((c) => Buffer.from(c)))), true, 'third slice bytes');
-
-  // 不带 Range 的直链：同样被截断（设计里明确接受的行为）
   __resetPathCache();
   const direct = await call(env, `/file/${id}`);
-  t.eq(direct.status, 206, 'direct link also truncates');
-  t.eq(direct.headers.get('Content-Range'), 'bytes 0-20/50', 'direct link range');
+  t.eq(direct.status, 200, 'direct link is one full response');
+  t.eq(Buffer.from(await direct.arrayBuffer()).equals(all), true, 'direct link body');
 }
 
 // ---- 分片缺失时提前截断 ----

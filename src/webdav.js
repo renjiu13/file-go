@@ -21,7 +21,7 @@ import {
   insertFileNode,
 } from './db/nodes.js';
 import { addPart } from './db/parts.js';
-import { multipartLength, uploadPartToChannel } from './telegram.js';
+import { uploadPart } from './relay-client.js';
 import { serveNode } from './routes/file.js';
 
 export const DAV_PREFIX = '/dav';
@@ -283,11 +283,9 @@ export async function handleDav(env, request, url) {
     }
     if (!size) return statusResponse(400, '文件为空');
 
-    const boundary = '----tgpart' + crypto.randomUUID().replace(/-/g, '');
-    const total = multipartLength(env, size, name, boundary);
     let uploaded;
     try {
-      uploaded = await uploadPartToChannel(env, stream, total, name, boundary);
+      uploaded = await uploadPart(env, stream, size, name);
     } catch (err) {
       if (err.telegramStatus === 429) return statusResponse(429, 'Telegram 限流，请稍后重试');
       return statusResponse(502, 'Telegram 上传失败');

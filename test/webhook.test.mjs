@@ -18,7 +18,7 @@ let updateId = 100;
 function post(env, update, headers = {}) {
   return worker.fetch(new Request('http://local/webhook', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json', 'X-Relay-Key': 'test-relay-key', ...headers },
     body: JSON.stringify(update),
   }), env);
 }
@@ -118,15 +118,19 @@ function docMsg(fields = {}) {
   t.eq(b.name, 'same (1).txt', 'clash keeps both');
 }
 
-// ---- WEBHOOK_SECRET 校验 ----
+// ---- 中继密钥校验：只有 Worker 中继能调 /webhook ----
 {
-  const { env } = await envFor({ WEBHOOK_SECRET: 's3cret' });
-  const denied = await post(env, docMsg({ fileId: 'sec1' }));
-  t.eq(denied.status, 403, 'missing secret 403');
-  const wrong = await post(env, docMsg({ fileId: 'sec2' }), { 'X-Telegram-Bot-Api-Secret-Token': 'nope' });
-  t.eq(wrong.status, 403, 'wrong secret 403');
-  const ok = await post(env, docMsg({ fileId: 'sec3' }), { 'X-Telegram-Bot-Api-Secret-Token': 's3cret' });
-  t.eq(ok.status, 200, 'correct secret 200');
+  const { env } = await envFor();
+  const denied = await worker.fetch(new Request('http://local/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(docMsg({ fileId: 'sec1' })),
+  }), env);
+  t.eq(denied.status, 403, 'missing relay key 403');
+  const wrong = await post(env, docMsg({ fileId: 'sec2' }), { 'X-Relay-Key': 'nope' });
+  t.eq(wrong.status, 403, 'wrong relay key 403');
+  const ok = await post(env, docMsg({ fileId: 'sec3' }));
+  t.eq(ok.status, 200, 'correct relay key 200');
 }
 
 t.done();

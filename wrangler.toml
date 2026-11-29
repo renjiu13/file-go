@@ -1,19 +1,16 @@
 name = "tg-file-store"
-main = "src/index.js"
+main = "src/relay.js"
 compatibility_date = "2024-11-20"
-
-# 页面脚本是运行时用 Function.toString() 拼出来的。esbuild 的 keepNames 会把函数
-# 包成 __name(fn, "name")，序列化后浏览器拿不到 __name 定义，整页脚本会直接报错。
+# 中继不渲染页面，也不再有 D1 / Cron；keep_names 保持关闭以免任何函数名注入
 keep_names = false
 
 [vars]
 CHAT_ID = "5504160733"
+# 部署前改成 NAS 的公网地址（Webhook 转发用），例如 https://file.example.com
+NAS_URL = ""
 
-[[d1_databases]]
-binding = "DB"
-database_name = "file_go"
-database_id = "49a2ca6c-c82c-45e4-b222-9861b951e3da"
-
-# 每 5 分钟清理一次待删除的 Telegram 消息和过期上传会话
-[triggers]
-crons = ["*/5 * * * *"]
+# 需要在 Worker 上设置的 secret：
+#   npx wrangler secret put BOT_TOKEN       # Bot Token 只存在 Worker 里
+#   npx wrangler secret put RELAY_KEY       # 与 NAS 的 RELAY_KEY 一致
+#   npx wrangler secret put WEBHOOK_SECRET  # 可选：setWebhook 时的 secret_token
+# 中继不再需要 D1、也不需要 Cron 触发器。
