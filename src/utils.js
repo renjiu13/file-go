@@ -83,16 +83,25 @@ export function isInlineMime(mime) {
   return inlinePattern.test(mime);
 }
 
-// 生成随机短 ID（字母数字）
+// 生成随机短 ID（base62）。拒绝采样避免模偏差：
+// 256 不是 62 的整数倍，直接取余会让前 256%62=8 个字符概率偏高。
+const BASE62_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const BASE62_LIMIT = 248; // 62 * 4 = 248，小于 256 的最大 62 倍数
 export function genShortId(length = ID_LENGTH) {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let id = '';
-  const bytes = new Uint8Array(length);
-  crypto.getRandomValues(bytes);
-  for (let i = 0; i < length; i++) {
-    id += chars[bytes[i] % chars.length];
+  const out = new Array(length);
+  let filled = 0;
+  // 多取一些字节减少重新采样次数；平均只需 1.03 轮
+  const buf = new Uint8Array(Math.ceil(length * 1.1));
+  while (filled < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && filled < length; i++) {
+      const b = buf[i];
+      if (b < BASE62_LIMIT) {
+        out[filled++] = BASE62_CHARS[b % 62];
+      }
+    }
   }
-  return id;
+  return out.join('');
 }
 
 // 规范化路径：去除首尾斜杠、折叠重复斜杠、解析 . 和 ..

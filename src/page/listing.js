@@ -1,14 +1,7 @@
 // 列表：排序、选择、面包屑和行渲染。
 // 数据来自 FG.state；本模块只负责把数据画出来并把点击翻译成选择/打开。
 export function listingModule(FG) {
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const esc = FG.util.esc;
 
   function fmtSize(n) {
     if (n == null || n === '') return '';

@@ -203,7 +203,8 @@ export default {
       return new Response('Not Found', { status: 404 });
     } catch (err) {
       console.error('未捕获的错误:', err);
-      return json({ error: '服务器内部错误', detail: err && err.message }, 500);
+      // 不向客户端暴露内部错误详情；调试请查服务端日志
+      return json({ error: '服务器内部错误' }, 500);
     }
   },
 };

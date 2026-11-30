@@ -211,10 +211,16 @@ export function clientKey(request) {
   return first || 'unknown';
 }
 
-// 只允许站内相对路径，避免登录后被带去外站
+// 只允许站内相对路径，避免登录后被带去外站（开放重定向）。
+// 拒绝：非 / 开头、协议相对 //、反斜杠（部分浏览器当 / 解析）、
+//       控制字符、@（user@host 形式）、内嵌空格。
 export function safeNext(next) {
   const s = String(next || '');
-  if (!s.startsWith('/') || s.startsWith('//')) return '/';
-  if (s.includes('\\') || s.includes('\n') || s.includes('\r')) return '/';
+  if (!s.startsWith('/')) return '/';
+  if (s.startsWith('//')) return '/';
+  if (s.includes('\\')) return '/';
+  if (/[\x00-\x1f\x7f@\s]/.test(s)) return '/';
+  // 路径长度设上限，避免被滥用塞超长字符串
+  if (s.length > 2048) return '/';
   return s;
 }

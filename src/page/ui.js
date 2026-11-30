@@ -2,17 +2,9 @@
 // 所有函数只通过 FG 暴露，不依赖模块作用域。
 export function uiModule(FG) {
   const $ = (id) => document.getElementById(id);
+  const esc = FG.util.esc;
   let activeModal = null;
   let toastTimer = null;
-
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
 
   function toast(msg, isError) {
     const el = document.getElementById('status');

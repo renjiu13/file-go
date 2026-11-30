@@ -32,18 +32,37 @@ for (const message of warnings) console.warn(message);
 const HOST = settings.host;
 const PORT = settings.port;
 const DB_PATH = resolve(settings.dbPath);
+const TRUST_PROXY = settings.trustProxy;
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const { DB, db } = openSqliteD1(DB_PATH);
 const env = { ...process.env, DB };
 await initSchema(env);
 
-// 隧道/反代会带上原始协议，URL 的协议决定 Secure Cookie 和跳转地址
+// 取请求头的第一个值（逗号分隔的多值场景，比如 X-Forwarded-*）
+const firstHeaderValue = (v) => String(v || '').split(',')[0].trim();
+
+// 隧道/反代会带上原始协议，URL 的协议决定 Secure Cookie 和跳转地址。
+// 不信任代理时直接用本地 http，防止伪造 X-Forwarded-Proto。
 function baseUrl(req) {
-  const first = (v) => String(v || '').split(',')[0].trim();
-  const proto = first(req.headers['x-forwarded-proto']) || 'http';
-  const host = first(req.headers['x-forwarded-host']) || first(req.headers.host);
+  const proto = TRUST_PROXY
+    ? firstHeaderValue(req.headers['x-forwarded-proto']) || 'http'
+    : 'http';
+  const host = TRUST_PROXY
+    ? firstHeaderValue(req.headers['x-forwarded-host']) || firstHeaderValue(req.headers.host)
+    : firstHeaderValue(req.headers.host);
   return proto + '://' + (host || 'localhost');
+}
+
+// 真实客户端 IP：不信任代理时用 socket 直连地址，防止伪造 X-Forwarded-For 绕过登录限速。
+// 结果塞进 CF-Connecting-IP 头，与 Worker 侧的 clientKey 逻辑统一。
+function realClientIp(req) {
+  if (TRUST_PROXY) {
+    const forwarded = firstHeaderValue(req.headers['x-forwarded-for']);
+    if (forwarded) return forwarded;
+  }
+  const sock = req.socket;
+  return (sock && sock.remoteAddress) || 'unknown';
 }
 
 // 逐跳头不能转进 Web Request：长度由缓冲后的 body 决定
@@ -80,6 +99,14 @@ const server = http.createServer(async (req, res) => {
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (!HOP_HEADERS.has(k)) headers[k] = v;
+    }
+    // 覆盖为真实客户端 IP，供限速、日志等使用
+    headers['cf-connecting-ip'] = realClientIp(req);
+    // 不信任代理时移除伪造风险的头
+    if (!TRUST_PROXY) {
+      delete headers['x-forwarded-for'];
+      delete headers['x-forwarded-proto'];
+      delete headers['x-forwarded-host'];
     }
     const request = new Request(baseUrl(req) + req.url, {
       method: req.method,

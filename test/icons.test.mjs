@@ -2,11 +2,13 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { iconsModule } from '../src/page/icons.js';
 import { listingModule } from '../src/page/listing.js';
+import { utilModule } from '../src/page/util.js';
 import { renderPage } from '../src/page/index.js';
 import { createAssert } from './helpers/assert.mjs';
 
 const t = createAssert();
 const FG = {};
+utilModule(FG);
 iconsModule(FG);
 FG.state = { selected: new Set(), focusIdx: -1, trashMode: false };
 listingModule(FG);

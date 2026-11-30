@@ -1,5 +1,16 @@
-// 页面共用的小工具：延迟与 SHA-256 十六进制，上传/下载模块共用一份实现。
+// 页面共用的小工具：HTML 转义、延迟、SHA-256 十六进制等。
+// 本模块最先加载，后续模块通过 FG.util 调用。
 export function utilModule(FG) {
+  // HTML 转义：防止 XSS，所有用户可控内容插入 HTML 前都要转义
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -12,5 +23,5 @@ export function utilModule(FG) {
     return out;
   }
 
-  FG.util = { sleep, sha256Hex };
+  FG.util = { esc, sleep, sha256Hex };
 }

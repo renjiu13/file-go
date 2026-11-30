@@ -6,6 +6,11 @@ export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8080;
 export const DEFAULT_DB_PATH = 'data/filego.sqlite';
 
+// 是否信任反向代理发来的 X-Forwarded-For / X-Forwarded-Proto 头。
+// 放在 Cloudflare Tunnel / Nginx / Caddy 后面时设为 1，否则限速 IP 和 Secure Cookie 判断会不准。
+// 直接暴露在公网时保持 0，防止伪造 X-Forwarded-For 绕过登录限速。
+export const DEFAULT_TRUST_PROXY = false;
+
 // 网页分片固定 16 MiB，留出 JSON / 表单余量；超过这个值直接 413，避免整段读进内存。
 export const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 
@@ -29,10 +34,12 @@ export function parsePort(value) {
 }
 
 export function readServerSettings(env) {
+  const trustProxyRaw = String(env.TRUST_PROXY || '').trim();
   return {
     host: String(env.HOST || '').trim() || DEFAULT_HOST,
     port: parsePort(env.PORT),
     dbPath: String(env.DB_PATH || '').trim() || DEFAULT_DB_PATH,
+    trustProxy: trustProxyRaw === '1' || trustProxyRaw === 'true' || trustProxyRaw === 'yes',
   };
 }
 

@@ -24,7 +24,7 @@ export function trashModule(FG) {
     for (let i = 0; i < list.length; i++) {
       const it = list[i];
       if (it.group !== last) {
-        html += '<li class="date-group">' + FG.listing.esc(it.group) + '</li>';
+        html += '<li class="date-group">' + FG.util.esc(it.group) + '</li>';
         last = it.group;
       }
       html += rowFn(it, i);
