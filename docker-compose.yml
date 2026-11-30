@@ -1,5 +1,22 @@
+# File-Go! Docker Compose 部署
+#
+# 两种使用方式（二选一）：
+#
+# 方式一：直接拉取镜像（最快，推荐普通用户）
+#   1. 把下面 image 那行的 ghcr.io 地址改成你的镜像地址
+#   2. 注释掉 build: . 那行
+#   3. docker compose up -d
+#
+# 方式二：本地构建（开发者 / 自定义修改）
+#   1. 保持 build: . 不变
+#   2. docker compose up -d --build
+
 services:
   file-go:
+    # 方式一：直接拉取镜像（最快，推荐普通用户）
+    #   把下面的地址改成你的 GHCR 镜像地址
+    # image: ghcr.io/你的GitHub用户名/file-go:latest
+    # 方式二：本地构建
     build: .
     container_name: file-go
     # 配置错误时最多重试 5 次再停，避免缺 .env 时无限重启刷日志

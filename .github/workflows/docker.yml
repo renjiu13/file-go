@@ -1,0 +1,63 @@
+# 自动构建 Docker 镜像并推送到 GitHub Container Registry (GHCR)
+# 触发时机：推送到 main 分支、打 v* 标签、手动触发
+#
+# 使用前确保：
+#   1. 仓库 Settings → Actions → General → Workflow permissions 设为 "Read and write"
+#   2. 镜像默认是私有的，去 Packages → 对应包 → Package settings → Change visibility 改成 Public
+name: Build & Push Docker Image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # 标签规则：
+          #   - 推 main → latest
+          #   - 打 v1.2.3 标签 → 1.2.3 + 1.2 + 1
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 缓存加速构建
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
