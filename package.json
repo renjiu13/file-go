@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "ssh2": "^1.17.0",
     "wrangler": "^4.165.0"
   }
 }
