@@ -1,8 +1,9 @@
 # NAS 部署：无运行时依赖，直接拷 src 与入口
 FROM node:22-alpine
 
-# 非 root 用户运行，提升容器安全性
-RUN addgroup -S filego && adduser -S filego -G filego
+# 安装 su-exec 用于降级权限（alpine 里替代 gosu），并创建非 root 用户
+RUN apk add --no-cache su-exec && \
+    addgroup -S filego && adduser -S filego -G filego
 
 WORKDIR /app
 COPY package.json server.mjs docker-entrypoint.sh ./
