@@ -52,11 +52,13 @@ export async function deleteMessages(env, ids) {
   return (data && data.deleted) || 0;
 }
 
-export async function sendText(env, text) {
+export async function sendText(env, text, chatId) {
+  const payload = { text };
+  if (chatId != null) payload.chatId = String(chatId);
   const res = await fetch(base(env) + '/relay/text', {
     method: 'POST',
     headers: keyHeaders(env, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const data = await res.json().catch(() => null);

@@ -99,10 +99,11 @@ const keyed = (extra) => Object.assign({ 'X-Relay-Key': KEY }, extra || {});
 {
   const env = envFor();
   const res = await call(env, '/relay/text', {
-    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: JSON.stringify({ text: '你好' }),
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: JSON.stringify({ text: '你好', chatId: '123456' }),
   });
   t.eq(res.status, 200, 'text ok');
   t.eq(tg.state.messages[tg.state.messages.length - 1], '你好', 'text delivered');
+  t.eq(tg.state.lastChatId, '123456', 'text delivered to requested chat');
 
   const empty = await call(env, '/relay/text', {
     method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: '{}',

@@ -98,6 +98,7 @@ export function installTelegram(options = {}) {
     if (method === 'sendMessage') {
       const body = init.body ? JSON.parse(await new Response(init.body).text()) : {};
       state.messages.push(body.text);
+      state.lastChatId = body.chat_id;
       return Response.json({ ok: true, result: { message_id: 900 + state.messages.length } });
     }
     if (method === 'deleteMessage') return Response.json({ ok: true, result: true });

@@ -118,7 +118,7 @@ test/                 断言脚本，node 直接跑，不依赖测试框架
   run.mjs             自动发现并逐个运行 *.test.mjs
   helpers/            node:sqlite 驱动、假 Telegram、断言计数
   fixtures/           命名规则共享向量
-  *.test.mjs          共 759 条断言
+  *.test.mjs          共 769 条断言
 scripts/
   setup.mjs           交互式生成 .env（中继、登录密码）
   dev-harness.mjs     假 Telegram + 内存库：NAS 8791、中继 8792
@@ -147,6 +147,14 @@ npm run deploy    # 部署中继 Worker 到 Cloudflare
 测试里的中继是**真实代码进程内运行**：`http://relay.test` 的 fetch 被拦截后交给 `src/relay.js`，下面再接假 Telegram，所以每次 `npm test` 都完整走一遍 NAS → 中继 → Telegram 链。
 
 NAS 入口在进程内每 5 分钟跑一次清理，Worker 中继无 Cron、无 D1，`wrangler.toml` 里也没有触发器。
+
+## 🤖 Telegram Bot 收件
+
+- Bot 收到的媒体默认存入 `收件/YYYY-MM-DD`，日期按北京时间（Asia/Shanghai）从 Telegram 消息的 `date` 字段计算；文件节点的 `created_at` 同时保存转发时间。
+- Telegram 相册（`media_group_id`）的所有媒体存入该日期下稳定命名的 `相册-<group id>` 子文件夹；普通单文件直接放日期目录。文件照常可在网页端移动、删除到回收站并恢复。
+- 可选设置 `TELEGRAM_ALLOWED_USERS=123456789,987654321`（Telegram 用户 ID，逗号/空格/分号分隔）限制入库来源；启用白名单后，没有 `from.id` 或不匹配的消息会被忽略。不设置或留空时按要求允许所有人。
+- Bot 入口单文件上限为 20 MiB；更大的媒体会收到说明并提示使用网页端分片上传。成功入库后 Bot 会回复收到该媒体的对话，包含文件名、时间戳、目标路径和直链。
+- 消息 `caption` 不再决定保存路径，避免用户转发内容把文件写入任意目录。
 
 ## 🔐 登录与权限
 

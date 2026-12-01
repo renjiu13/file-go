@@ -28,6 +28,9 @@ function docMsg(fields = {}) {
     update_id: updateId++,
     message: {
       message_id: 7,
+      date: fields.date ?? 1796169600,
+      from: fields.from ?? { id: 12345 },
+      media_group_id: fields.mediaGroupId,
       caption: fields.caption || '',
       document: {
         file_id: fields.fileId || 'file_doc_1',
@@ -42,12 +45,12 @@ function docMsg(fields = {}) {
 // ---- 文档直接入库 ----
 {
   const { env } = await envFor();
-  const res = await post(env, docMsg({ caption: 'docs/2026', name: '报表.pdf', size: 1234 }));
+  const res = await post(env, docMsg({ caption: 'ignored/user/path', name: '报表.pdf', size: 1234 }));
   const body = await res.json();
   t.eq(res.status, 200, 'webhook 200');
   t.eq(body.ok, true, 'webhook ok');
   t.eq(body.name, '报表.pdf', 'keeps name');
-  t.eq(body.path, 'docs/2026', 'caption path');
+  t.eq(body.path, '收件/2026-12-02', 'stores under fixed inbox/day path');
   const node = await kv.getNode(env, body.id);
   t.eq(node.kind, 'file', 'node is file');
   t.eq(node.status, 'ready', 'node ready');
@@ -55,7 +58,8 @@ function docMsg(fields = {}) {
   t.eq(node.chunkCount, 1, 'single chunk');
   t.eq(node.chunkSize, 1234, 'chunk size = size');
   t.eq(node.mime, 'application/pdf', 'mime');
-  const dirs = await kv.resolvePath(env, 'docs/2026');
+  t.eq(node.createdAt, 1796169600000, 'Telegram forwarding date stored as created_at');
+  const dirs = await kv.resolvePath(env, '收件/2026-12-02');
   t.ok(dirs && dirs.crumbs.length === 2, 'nested dirs created');
   t.eq(node.parentId, dirs.id, 'node parent is caption dir');
   const parts = await kv.getParts(env, body.id);
@@ -65,7 +69,33 @@ function docMsg(fields = {}) {
   t.eq(parts[0].sha256, null, 'part sha null');
   const reply = tg.state.messages[tg.state.messages.length - 1];
   t.ok(reply.includes('已入库') && reply.includes(body.id), 'reply has link');
-  t.ok(reply.includes('docs/2026'), 'reply has location');
+  t.ok(reply.includes('收件/2026-12-02'), 'reply has fixed destination');
+  t.eq(tg.state.lastChatId, '12345', 'bot replies to sender chat');
+}
+
+// ---- 媒体组：同一批次进入稳定的相册子目录 ----
+{
+  const { env } = await envFor();
+  const one = await (await post(env, docMsg({ fileId: 'album1', name: 'one.jpg', mediaGroupId: 'grp_ABC-123' }))).json();
+  const two = await (await post(env, docMsg({ fileId: 'album2', name: 'two.jpg', mediaGroupId: 'grp_ABC-123' }))).json();
+  t.eq(one.path, '收件/2026-12-02/相册-grp_ABC-123', 'album uses safe deterministic folder');
+  t.eq(two.path, one.path, 'same media group shares folder');
+  const folder = await kv.resolvePath(env, one.path);
+  t.ok(folder && folder.id, 'album folder exists');
+  t.eq((await kv.getNode(env, one.id)).parentId, folder.id, 'first album item in folder');
+  t.eq((await kv.getNode(env, two.id)).parentId, folder.id, 'second album item in folder');
+}
+
+// ---- Telegram 用户白名单；空配置时放行 ----
+{
+  const { env } = await envFor({ TELEGRAM_ALLOWED_USERS: '1001, 2002' });
+  const blocked = await (await post(env, docMsg({ from: { id: 3003 } }))).json();
+  t.eq(blocked.ignored, 'sender not allowed', 'non-allowlisted sender ignored');
+  t.eq((await env.DB.prepare('SELECT COUNT(*) AS n FROM nodes').first()).n, 0, 'denied sender writes no nodes');
+  const allowed = await (await post(env, docMsg({ from: { id: 2002 } }))).json();
+  t.ok(allowed.id, 'allowlisted sender ingested');
+  const channelNoSender = await (await post(env, { update_id: updateId++, channel_post: { document: { file_id: 'chan', file_name: 'channel.bin', file_size: 10 } } })).json();
+  t.eq(channelNoSender.ignored, 'sender not allowed', 'missing from.id denied when allowlist set');
 }
 
 // ---- update_id 幂等 ----

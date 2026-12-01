@@ -106,8 +106,9 @@ async function handleText(env, request) {
   const body = await readJson(request);
   const text = body && typeof body.text === 'string' ? body.text.slice(0, 4000) : '';
   if (!text) return json({ error: '缺少 text' }, 400);
+  const chatId = body && body.chatId ? String(body.chatId) : String(env.CHAT_ID);
   try {
-    await sendText(env, text);
+    await sendText(env, text, { chat_id: chatId });
   } catch (err) {
     return json({ error: err.message || '发送失败' }, 502);
   }
