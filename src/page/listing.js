@@ -181,6 +181,11 @@ export function listingModule(FG) {
   function attach() {
     const list = document.getElementById('list');
     if (!list) return;
+    // 单击会重建列表（render 换掉整棵 innerHTML），被移除的节点让浏览器丢失
+    // 原生双击计数，dblclick 在 Chromium 里就不会触发。
+    // 改为在 click 里手动判定“同一行 400ms 内连点两次”。
+    let lastClickId = null;
+    let lastClickAt = 0;
     list.addEventListener('click', (e) => {
       const btn = e.target.closest('.btn-restore');
       if (btn) {
@@ -191,6 +196,7 @@ export function listingModule(FG) {
       }
       const row = e.target.closest('.row');
       if (!row) {
+        lastClickId = null;
         FG.state.selected = new Set();
         render();
         return;
@@ -199,6 +205,15 @@ export function listingModule(FG) {
       const all = items();
       const item = all[idx];
       if (!item) return;
+      const now = Date.now();
+      const isQuick = row.dataset.id === lastClickId && now - lastClickAt <= 400;
+      lastClickId = row.dataset.id;
+      lastClickAt = now;
+      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && isQuick) {
+        lastClickId = null;
+        FG.app.openItem(item);
+        return;
+      }
       if (e.shiftKey) {
         selectRange(idx);
       } else if (e.ctrlKey || e.metaKey) {
@@ -213,12 +228,6 @@ export function listingModule(FG) {
           selectOnly(idx);
         }
       }
-    });
-    list.addEventListener('dblclick', (e) => {
-      const row = e.target.closest('.row');
-      if (!row) return;
-      const item = byId(row.dataset.id);
-      if (item) FG.app.openItem(item);
     });
     const bc = document.getElementById('breadcrumb');
     if (bc) {

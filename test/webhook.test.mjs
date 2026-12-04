@@ -30,6 +30,7 @@ function docMsg(fields = {}) {
       message_id: 7,
       date: fields.date ?? 1796169600,
       from: fields.from ?? { id: 12345 },
+      chat: fields.chat ?? { id: 12345 },
       media_group_id: fields.mediaGroupId,
       caption: fields.caption || '',
       document: {
