@@ -124,7 +124,7 @@ node scripts/hash-password.mjs "你的密码"
 
 ```bash
 # 1. 确认 .env 已填好 RELAY_URL 和 RELAY_KEY
-# 2. 启动
+# 2. 启动（默认直接拉取 GHCR 预构建镜像，无需本地构建）
 docker compose up -d
 
 # 3. 查看日志
@@ -136,24 +136,17 @@ docker compose logs -f file-go
 
 compose 默认映射 `8089`（宿主机）→ `8080`（容器）。想改成其他端口，修改 `docker-compose.yml` 的 `ports` 行。
 
+> 💡 **GHCR 镜像默认是私有的**。首次由 Actions 推送后，去 GitHub 仓库页面 → Packages → `file-go` → Package settings → Change visibility 改成 Public，才能免登录直接拉取；保持私有则需要在部署机执行一次 `docker login ghcr.io`（用户名 + GitHub PAT，需 `read:packages` 权限）。
+
 ### 本地构建启动
+
+修改过源码、或想自己构建时：
 
 ```bash
 docker compose up -d --build
 ```
 
-首次构建或修改源码后需要加 `--build`。
-
-### 仅使用镜像（跳过构建）
-
-在 `docker-compose.yml` 里注释掉 `build: .`，放开 `image:` 行并填入你的镜像地址：
-
-```yaml
-services:
-  file-go:
-    image: ghcr.io/你的用户名/file-go:latest
-    # build: .    # 注释掉
-```
+或者编辑 `docker-compose.yml`：注释掉 `image:` 行、放开 `build: .` 行。
 
 ### 直接用 `docker run`
 
@@ -228,7 +221,24 @@ healthcheck:
 
 ### 镜像体积
 
-基于 `node:22-alpine`，无运行时 npm 依赖（`package.json` 只有 devDependencies），最终镜像约 200-300 MB。
+**为什么镜像会有这么大？**
+
+应用本身只有 ~340 KB（`src/` + `server.mjs`），镜像体积几乎全部来自 `node:22-alpine` 基础镜像。它的构成：
+
+| 内容 | 大小（约） | 能否删除 |
+|---|---|---|
+| Node.js 运行时（node 二进制 + 内置模块，含 `node:sqlite`） | ~55 MB | ❌ 运行必需 |
+| Alpine Linux 基础系统 | ~8 MB | ❌ |
+| npm | ~25 MB | ✅ **已删**（项目零 npm 运行时依赖） |
+| corepack | ~7 MB | ✅ **已删** |
+| yarn | ~10 MB | ✅ **已删**（含依赖约 40-60 MB） |
+| 应用 + su-exec | <1 MB | — |
+
+Dockerfile 里有一段 `RUN rm -rf ...`，把 node 官方镜像自带的 npm/corepack/yarn 全部删掉——容器直接跑 `node server.mjs`，完全不需要包管理器。删完后镜像从 **~180 MB 减到 ~120 MB**（未压缩），拉取（压缩传输）约 40 MB。
+
+这是保持 Alpine + 官方 Node 22 前提下的体积下限；Node 运行时本身没有更小的官方变体，再往下只能换非官方裁剪版 Node（不建议，可能丢 `node:sqlite`）。
+
+**另一个优化**：GitHub Actions 工作流构建多架构镜像（`linux/amd64` + `linux/arm64`），NAS 常见的 ARM 机器也能直接拉取。
 
 ---
 
@@ -296,8 +306,8 @@ npm run setup
 #    打开 .env 复制 RELAY_KEY
 #    在 Worker 项目执行 npx wrangler secret put RELAY_KEY
 
-# ⑤ 启动 NAS 容器
-docker compose up -d --build
+# ⑤ 启动 NAS 容器（默认拉取 GHCR 预构建镜像）
+docker compose up -d
 
 # ⑥ 验证
 curl http://127.0.0.1:8089/healthz

@@ -1,23 +1,20 @@
 # File-Go! Docker Compose 部署
 #
-# 两种使用方式（二选一）：
+# 默认直接拉取 GHCR 上的预构建镜像（无需本地构建、无需装 Node）：
+#   docker compose up -d
 #
-# 方式一：直接拉取镜像（最快，推荐普通用户）
-#   1. 把下面 image 那行的 ghcr.io 地址改成你的镜像地址
-#   2. 注释掉 build: . 那行
-#   3. docker compose up -d
-#
-# 方式二：本地构建（开发者 / 自定义修改）
-#   1. 保持 build: . 不变
-#   2. docker compose up -d --build
+# 镜像由 GitHub Actions 自动构建并推送（.github/workflows/docker.yml）：
+#   - 推送到 main 分支 → 更新 latest
+#   - 打 v* 标签 → 生成 1.2.3 / 1.2 / 1 版本号镜像
+#   - 前提：仓库 Settings → Actions → General → Workflow permissions 设为 Read and write
+#   - 首次发布后去 Packages 把镜像可见性改成 Public（默认私有，拉取需 docker login ghcr.io）
 
 services:
   file-go:
-    # 方式一：直接拉取镜像（最快，推荐普通用户）
-    #   把下面的地址改成你的 GHCR 镜像地址
-    # image: ghcr.io/你的GitHub用户名/file-go:latest
-    # 方式二：本地构建
-    build: .
+    # 默认拉取远端预构建镜像
+    image: ghcr.io/renjiu13/file-go:latest
+    # 修改源码后想本地构建：注释掉上面的 image 行，放开下面这行
+    # build: .
     container_name: file-go
     # 配置错误时最多重试 5 次再停，避免缺 .env 时无限重启刷日志
     restart: on-failure:5

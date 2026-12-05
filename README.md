@@ -11,7 +11,7 @@
 1. **部署 Worker 中继**：按下方「① Worker 中继」创建 Bot/频道，设置 `BOT_TOKEN`、`CHAT_ID`，先 `npx wrangler deploy` 拿到 Worker 地址。
 2. **生成 NAS 配置**：在项目目录运行 `npm run setup`，填入 Worker 地址；`RELAY_KEY` 可以留空自动生成，登录密码也在这里设置。脚本会写好 `.env`。
 3. **同步中继密钥**：打开 `.env` 复制 `RELAY_KEY`，在 Worker 项目执行 `npx wrangler secret put RELAY_KEY`。
-4. **启动 NAS**：`npm start`，或 `docker compose up -d --build`。浏览器打开 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`）。
+4. **启动 NAS**：`npm start`，或 `docker compose up -d`（默认拉取 GHCR 预构建镜像，详见 `DOCKER.md`）。浏览器打开 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`）。
 5. **回填 NAS_URL**：把 NAS 的公网地址填进 `wrangler.toml` 的 `NAS_URL`，再执行一次 `npx wrangler deploy`，Bot 文件入库才会通。
 
 端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。
@@ -127,8 +127,9 @@ scripts/
   import-legacy.mjs   把旧 D1 导出的 SQL 导入 NAS 的 SQLite
 server.mjs            NAS 入口：Node HTTP → 应用 fetch，带反代头与定时清理
 .env.example          NAS 配置模板（RELAY_URL / RELAY_KEY / 登录 …）
-Dockerfile            容器镜像（node:22-alpine），数据卷挂 /data
-docker-compose.yml    一条命令起服务
+Dockerfile            容器镜像（node:22-alpine，删除 npm/corepack/yarn 瘦身），数据卷挂 /data
+docker-compose.yml    一条命令起服务（默认拉取 GHCR 预构建镜像）
+DOCKER.md             Docker 部署完整文档（环境变量、启动、备份、FAQ）
 .dockerignore         构建镜像时排除 .env、data、node_modules 等
 ```
 
@@ -254,7 +255,7 @@ NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
 
 ```bash
 npm start                          # 直接跑（Node ≥ 22.13；默认只听 127.0.0.1:8080，要给局域网访问加 HOST=0.0.0.0）
-docker compose up -d --build       # 或容器，数据在 ./data 卷；宿主机 8089 → 容器 8080
+docker compose up -d --build       # 或容器，数据在 ./data 卷；宿主机 8089 → 容器 8080（默认拉取远端镜像，去掉 --build）
 ```
 
 启动时会先做配置自检，**配置错误直接退出（exit 1）**并给出具体原因：
