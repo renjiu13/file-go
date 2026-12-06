@@ -12,6 +12,8 @@
 2. **生成 NAS 配置**：在项目目录运行 `npm run setup`，填入 Worker 地址；`RELAY_KEY` 可以留空自动生成，登录密码也在这里设置。脚本会写好 `.env`。
 3. **同步中继密钥**：打开 `.env` 复制 `RELAY_KEY`，在 Worker 项目执行 `npx wrangler secret put RELAY_KEY`。
 4. **启动 NAS**：`npm start`，或 `docker compose up -d`（默认拉取 GHCR 预构建镜像，详见 `DOCKER.md`）。浏览器打开 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`）。
+
+   无法直连 GHCR 的 NAS：到 **Releases** 下载 `file-go-latest-amd64.tar.gz`（或 `-arm64`），`docker load -i` 导入后同样 `docker compose up -d`。
 5. **回填 NAS_URL**：把 NAS 的公网地址填进 `wrangler.toml` 的 `NAS_URL`，再执行一次 `npx wrangler deploy`，Bot 文件入库才会通。
 
 端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。

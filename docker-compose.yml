@@ -6,6 +6,7 @@
 # 镜像由 GitHub Actions 自动构建并推送（.github/workflows/docker.yml）：
 #   - 推送到 main 分支 → 更新 latest
 #   - 打 v* 标签 → 生成 1.2.3 / 1.2 / 1 版本号镜像
+#   - 同时把两个架构的镜像打包挂到 GitHub Releases，NAS 可离线 `docker load -i` 导入
 #   - 前提：仓库 Settings → Actions → General → Workflow permissions 设为 Read and write
 #   - 首次发布后去 Packages 把镜像可见性改成 Public（默认私有，拉取需 docker login ghcr.io）
 

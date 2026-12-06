@@ -1,9 +1,15 @@
-# 自动构建 Docker 镜像并推送到 GitHub Container Registry (GHCR)
+# 自动构建 Docker 镜像：推送到 GHCR，并把可离线导入的镜像压缩包发到 GitHub Releases
 # 触发时机：推送到 main 分支、打 v* 标签、手动触发
 #
 # 使用前确保：
 #   1. 仓库 Settings → Actions → General → Workflow permissions 设为 "Read and write"
+#      （发布 Releases 需要 contents: write，本文件里已单独声明）
 #   2. 镜像默认是私有的，去 Packages → 对应包 → Package settings → Change visibility 改成 Public
+#
+# 产物：
+#   - GHCR 多架构镜像  ghcr.io/<owner>/<repo>:latest / 1.2.3 / 1.2 / 1
+#   - Releases 附件     file-go-<版本|latest>-amd64.tar.gz / -arm64.tar.gz / SHA256SUMS.txt
+#     下载后 `docker load -i xxx.tar.gz` 即可在 NAS 上离线导入，无需能访问 GHCR。
 name: Build & Push Docker Image
 
 on:
@@ -22,6 +28,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      # 多架构索引（manifest list）的 digest，供 release 任务按架构精确拉取
+      digest: ${{ steps.build.outputs.digest }}
 
     steps:
       - name: Checkout
@@ -55,6 +64,7 @@ jobs:
             type=semver,pattern={{major}}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -65,3 +75,81 @@ jobs:
           # 缓存加速构建
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # 把刚推上去的镜像按架构导出成 tar.gz，挂到 Releases 上，方便 NAS 手动导入
+  release:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # 创建/更新 Release 并上传附件
+      packages: read # 从 GHCR 拉回镜像来导出
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Export image tarballs (amd64 / arm64)
+        env:
+          DIGEST: ${{ needs.build-and-push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            SUFFIX="${GITHUB_REF_NAME#v}"
+          else
+            SUFFIX="latest"
+          fi
+          # 用 digest 精确拉取，避免依赖 tag 规则；--platform 只挑对应架构
+          REF="${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
+          # 导出的镜像统一打上这个 tag，NAS 上 `docker compose up -d` 直接命中本地镜像
+          IMAGE_LATEST="${REGISTRY}/${IMAGE_NAME}:latest"
+
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/${arch}" "${REF}"
+            docker tag "${REF}" "${IMAGE_LATEST}"
+            out="dist/file-go-${SUFFIX}-${arch}.tar.gz"
+            docker save "${IMAGE_LATEST}" | gzip -9 > "${out}"
+            echo "== ${out} =="
+            ls -lh "${out}"
+          done
+
+          ( cd dist && sha256sum file-go-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt )
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          # 打标签构建 → 版本 Release；main/手动构建 → 更新滚动 latest Release
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: ${{ github.ref_type == 'tag' && format('File-Go {0}', github.ref_name) || 'File-Go 最新构建（latest）' }}
+          # 版本 Release 才算 “Latest”，滚动 latest 不抢标记
+          make_latest: ${{ github.ref_type == 'tag' }}
+          prerelease: false
+          overwrite_files: true
+          files: |
+            dist/file-go-*.tar.gz
+            dist/SHA256SUMS.txt
+          body: |
+            ## 手动导入（NAS 等无法 `docker pull` 的场景）
+
+            按机器架构下载对应压缩包：
+            `amd64` = x86_64（群晖 DS918+/DS923+、威联通 TS-x64、绝大多数 NAS 与迷你主机）；
+            `arm64` = ARM64（树莓派、部分群晖/威联通 ARM 机型、Apple Silicon）。
+
+            ```bash
+            # 1. 校验（可选）
+            sha256sum -c SHA256SUMS.txt
+
+            # 2. 导入镜像（.tar.gz 可直接 load，会自动解压）
+            docker load -i file-go-<版本>-amd64.tar.gz
+
+            # 3. 导入后的镜像名就是 docker-compose.yml 里用的那个
+            #    ghcr.io/${{ github.repository }}:latest
+            docker compose up -d
+            ```
+
+            镜像内容与 GHCR 上同一 digest 完全一致，导入后不会再去拉取。
+            能直连 GHCR 时无需下载压缩包，直接 `docker compose up -d` 或 `docker pull ghcr.io/${{ github.repository }}:latest` 即可。

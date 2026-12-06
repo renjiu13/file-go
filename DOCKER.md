@@ -160,6 +160,39 @@ docker run -d \
   file-go:latest
 ```
 
+### 离线导入（Releases 压缩包）
+
+NAS 不能直连 GHCR（没配 `docker login`、网络受限）时，用 GitHub Releases 里现成的镜像压缩包，整个过程不联网。
+
+1. 打开仓库 **Releases** 页面，按架构下载：
+
+   | 文件 | 适用机器 |
+   |---|---|
+   | `file-go-latest-amd64.tar.gz` | x86_64：群晖 DS918+/DS923+、威联通 TS-x64、绝大多数迷你主机 |
+   | `file-go-latest-arm64.tar.gz` | ARM64：树莓派、部分群晖/威联通 ARM 机型、Apple Silicon |
+
+   打版本标签构建的 Release 文件名带版本号，例如 `file-go-1.2.3-amd64.tar.gz`。
+
+2. 用 SMB / File Station 把压缩包传到 NAS，在命令行导入：
+
+```bash
+# 校验（可选，SHA256SUMS.txt 一起下载）
+sha256sum -c SHA256SUMS.txt
+
+# 导入：.tar.gz 会被 docker 自动解压，不需要先 gunzip
+docker load -i file-go-latest-amd64.tar.gz
+```
+
+3. 导入后的镜像名就是 compose 里用的 `ghcr.io/renjiu13/file-go:latest`，直接启动：
+
+```bash
+docker compose up -d
+```
+
+> 导入的镜像与 GHCR 上同一 digest 完全一致；本地已有该 tag 时 compose 不会再去联网拉取。确认：`docker images | grep file-go`。
+>
+> 滚动 `latest` Release 每次推送 main 都会被覆盖更新；要固定版本就下载带版本号的 Release。
+
 ---
 
 ## 五、数据持久化
@@ -239,6 +272,8 @@ Dockerfile 里有一段 `RUN rm -rf ...`，把 node 官方镜像自带的 npm/co
 这是保持 Alpine + 官方 Node 22 前提下的体积下限；Node 运行时本身没有更小的官方变体，再往下只能换非官方裁剪版 Node（不建议，可能丢 `node:sqlite`）。
 
 **另一个优化**：GitHub Actions 工作流构建多架构镜像（`linux/amd64` + `linux/arm64`），NAS 常见的 ARM 机器也能直接拉取。
+
+**Releases 附件**：工作流还会把两个架构的镜像 `docker save | gzip` 后挂到 Releases，单个 `tar.gz` 约 40 MB，正好等于一次拉取的传输量，适合完全离线的 NAS 手动导入（见「四、启动服务 → 离线导入」）。
 
 ---
 
