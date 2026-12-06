@@ -183,6 +183,25 @@ export const CSS = `
   .upload-pct { color: #777; flex-shrink: 0; font-variant-numeric: tabular-nums; }
   .upload-bar-wrap { height: 4px; background: #eee; border-radius: 2px; overflow: hidden; }
   .upload-bar { height: 100%; width: 0; background: #333; transition: width 0.2s; }
+  /* 分片进度条：一格代表一个分片（大文件时每格合并多片） */
+  .upload-seg-wrap {
+    display: flex; gap: 2px; height: 9px; margin-top: 7px;
+  }
+  .upload-seg {
+    flex: 1 1 0; min-width: 1px; background: #ededed; border-radius: 1px;
+    transition: background-color 0.15s;
+  }
+  .upload-seg.partial { background: #b9c9e8; }
+  .upload-seg.active { background: #5b8def; animation: segPulse 1.1s ease-in-out infinite; }
+  .upload-seg.done { background: #333; }
+  .upload-seg.failed { background: #d33; }
+  .upload-row.done .upload-seg { background: #2a7; animation: none; }
+  .upload-row.failed .upload-seg.failed { background: #d33; }
+  @keyframes segPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+  .upload-detail {
+    font-size: 11px; color: #888; margin-top: 6px; padding-right: 36px;
+    font-variant-numeric: tabular-nums; min-height: 13px;
+  }
   .upload-cancel {
     position: absolute; right: 10px; bottom: 8px; border: none; background: transparent;
     color: #999; font-size: 11px; cursor: pointer; font-family: inherit;

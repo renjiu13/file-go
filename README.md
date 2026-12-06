@@ -20,6 +20,7 @@
 
 - **16 MiB 分片存储**：每个分片单独作为一条 Telegram 消息保存，文件大小不再受 Bot API 单文件 20 MB 下载上限约束（网页端可上传到 1 TiB）。
 - **浏览器分片上传**：`crypto.subtle.digest` 逐片算 SHA-256，3 路并发、指数退避重试；断点续传状态存 IndexedDB，刷新后只补缺失分片。
+- **逐片进度条**：上传面板按分片画格子（大文件自动折叠到 120 格），完成 / 上传中 / 失败各有颜色，同时显示“N/M 片 · 已传字节 / 总大小 · 实时速度”。
 - **下载分段 + 逐片校验**：按 manifest 逐片拉取、校验大小与 SHA-256，通过 File System Access API 流式写盘，整文件不进浏览器内存。
 - **Range 直链**：`/file/:id` 支持 `bytes=a-b`、`bytes=a-`、`bytes=-n`，视频可直接拖动进度条。
 - **Worker 中继**：NAS 用 `RELAY_URL` + `RELAY_KEY` 把上传、下载、删消息、发消息全部交给 Worker；`BOT_TOKEN` 只存在 Worker 的 secret 里，NAS 没有任何 Telegram 凭据。

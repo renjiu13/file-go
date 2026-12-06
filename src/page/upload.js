@@ -318,7 +318,23 @@ export function uploadModule(FG) {
     const existing = new Map();
     for (const p of haveParts) existing.set(p.idx, p);
 
-    task.update(0);
+    // 分片网格：一格代表 1..N 个分片，直观显示“切到第几片了”
+    if (task.setParts) task.setParts(node.chunkCount, node.chunkSize, node.size);
+    // 续传时先把已存在的分片标成完成（这些分片之后不再重复计数）
+    const presetDone = new Set();
+    if (task.partState) {
+      for (const p of haveParts) {
+        const start = p.idx * node.chunkSize;
+        const end = Math.min(node.size, start + node.chunkSize);
+        if (p.size === end - start) {
+          presetDone.add(p.idx);
+          task.partState(p.idx, 'done');
+        }
+      }
+    }
+    // 续传时把已有分片计入已完成，进度条不会从 0 重新爬
+    doneParts = presetDone.size;
+    task.update(total ? doneParts / total : 0);
     task.setCancel(() => {
       cancelled = true;
       stopAll(new Error('已取消上传'));
@@ -346,6 +362,9 @@ export function uploadModule(FG) {
           return;
         }
 
+        // 进入上传阶段：先在网格上标成“上传中”
+        if (task.partState) task.partState(idx, 'active');
+
         try {
           // 读盘 + 哈希（一次读取同时用于哈希和上传 body）
           const start = idx * node.chunkSize;
@@ -359,8 +378,18 @@ export function uploadModule(FG) {
 
           // 断点续传：已存在且哈希一致则跳过（跳过也要经过槽位，但占用时间很短）
           const old = existing.get(idx);
-          if (old && old.size === partSize && old.sha256 === sha) {
-            doneParts += 1;
+          const samePart = !!(old && old.size === partSize && old.sha256 === sha);
+          // 续传预标的完成片若哈希不符，要退回重传：先扣掉预标计数，避免最终多算
+          if (!samePart && presetDone.has(idx)) {
+            presetDone.delete(idx);
+            doneParts = Math.max(0, doneParts - 1);
+            if (task.partState) task.partState(idx, 'undone');
+          }
+          if (samePart) {
+            if (!presetDone.has(idx)) {
+              doneParts += 1;
+              if (task.partState) task.partState(idx, 'done');
+            }
             task.update(doneParts / total, Math.round((doneParts / total) * 100) + '%');
             continue;
           }
@@ -373,10 +402,12 @@ export function uploadModule(FG) {
           if (!result.throttled) GLOBAL_SEM.onSuccess();
 
           doneParts += 1;
+          if (task.partState) task.partState(idx, 'done');
           task.update(doneParts / total, Math.round((doneParts / total) * 100) + '%');
           // 断点信息尽力保存，失败不影响上传
           idbPut({ key, nodeId: node.id, name: node.name, size: node.size, updatedAt: Date.now() });
         } catch (err) {
+          if (task.partState) task.partState(idx, 'failed');
           if (cancelled || (err && err.message === '已取消上传')) {
             stopAll(new Error('已取消上传'));
             throw firstError;
