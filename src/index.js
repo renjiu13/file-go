@@ -134,7 +134,15 @@ export default {
       if (pathname === '/webhook') {
         if (method === 'GET') return json({ ok: true });
         if (method !== 'POST') return json({ error: '方法不允许' }, 405);
-        if (!webhookAllowed(env, request)) return json({ error: 'forbidden' }, 403);
+        if (!webhookAllowed(env, request)) {
+          console.error(
+            '[webhook] 拒绝（403）：' +
+              (env.RELAY_KEY
+                ? 'X-Relay-Key 与 NAS 的 RELAY_KEY 不一致'
+                : 'NAS 未配置 RELAY_KEY（.env 里必须设置，且与 Worker secret 相同）'),
+          );
+          return json({ error: 'forbidden' }, 403);
+        }
         return handleWebhook(env, request);
       }
 
