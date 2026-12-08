@@ -60,6 +60,19 @@ export const CSS = `
   }
   .status.show { opacity: 0.95; }
 
+  /* 拖拽上传遮罩 */
+  #drop-overlay {
+    position: fixed; inset: 10px; z-index: 1900; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(255,255,255,0.86); border: 2px dashed #aaa; border-radius: 12px;
+    pointer-events: none;
+  }
+  #drop-overlay.show { display: flex; }
+  .drop-tip {
+    background: #111; color: #fff; padding: 10px 18px; border-radius: 6px;
+    font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,0.15);
+  }
+
   /* 右键菜单 */
   #ctx-menu {
     position: fixed; display: none; background: #fff; border: 1px solid #ddd;

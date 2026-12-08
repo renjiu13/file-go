@@ -67,6 +67,9 @@ const MID = `</style>
 <div class="status" id="status"></div>
 <div id="uploads"></div>
 
+<!-- 拖拽上传遮罩 -->
+<div id="drop-overlay"><div class="drop-tip">松开鼠标，上传到当前位置</div></div>
+
 <!-- 右键菜单 -->
 <div id="ctx-menu"></div>
 

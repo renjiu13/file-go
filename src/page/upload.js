@@ -234,7 +234,7 @@ export function uploadModule(FG) {
     throw lastErr || new Error('分片上传失败');
   }
 
-  async function initUpload(file, parentId, modeState, resolveConflict) {
+  async function initUpload(file, parentId, modeState, resolveConflict, displayName) {
     const base = {
       parentId: parentId || null,
       name: file.name,
@@ -251,8 +251,8 @@ export function uploadModule(FG) {
       let mode = modeState.mode;
       if (!mode) {
         const chosen = resolveConflict
-          ? await resolveConflict(file)
-          : await FG.ui.conflict(file.name).then((p) => p && p.mode);
+          ? await resolveConflict(displayName || file.name)
+          : await FG.ui.conflict(displayName || file.name).then((p) => p && p.mode);
         if (!chosen) return { skipped: true };
         mode = chosen;
       }
@@ -268,10 +268,10 @@ export function uploadModule(FG) {
   }
 
   // ===== 单文件上传 =====
-  async function uploadOne(file, modeState, task, resolveConflict) {
+  async function uploadOne(file, parentId, modeState, task, resolveConflict, displayName) {
     if (!file.size) throw new Error('空文件不支持上传');
-    const key = file.name + '|' + file.size + '|' + file.lastModified;
-    const parentId = FG.state.dirId || null;
+    // 断点键带上目标目录：同一文件在不同目录上传时不互相续传
+    const key = (parentId || '') + '|' + file.name + '|' + file.size + '|' + file.lastModified;
 
     // 每文件独立的取消控制器
     const ac = new AbortController();
@@ -309,7 +309,7 @@ export function uploadModule(FG) {
       }
     }
     if (!node) {
-      const init = await initUpload(file, parentId, modeState, resolveConflict);
+      const init = await initUpload(file, parentId, modeState, resolveConflict, displayName);
       if (init.skipped) return { skipped: true };
       node = init.node;
     }
@@ -448,8 +448,12 @@ export function uploadModule(FG) {
   }
 
   // ===== 多文件上传入口 =====
-  async function run(files) {
-    const list = Array.from(files || []).filter((f) => f && f.size > 0);
+  // items 可以是 File，也可以是 { file, parentId, label }：
+  // 拖拽文件夹上传时每个文件带自己的目标目录，label 用于进度条和冲突提示显示相对路径。
+  async function run(items) {
+    const list = Array.from(items || [])
+      .map((it) => (it && it.file ? it : { file: it, parentId: FG.state.dirId || null }))
+      .filter((it) => it.file && it.file.size > 0);
     if (!list.length) {
       FG.ui.toast('没有可上传的文件（空文件不支持）');
       return;
@@ -464,11 +468,11 @@ export function uploadModule(FG) {
     // 用户选"应用到全部"后其余文件自动沿用。
     let conflictLock = null;
 
-    async function resolveConflict(file) {
+    async function resolveConflict(name) {
       if (modeState.mode) return modeState.mode;
       if (conflictLock) return conflictLock;
       conflictLock = (async () => {
-        const pick = await FG.ui.conflict(file.name);
+        const pick = await FG.ui.conflict(name);
         if (pick && pick.applyAll) modeState.mode = pick.mode;
         const result = pick ? pick.mode : null;
         conflictLock = null;
@@ -481,13 +485,14 @@ export function uploadModule(FG) {
     const fileWorker = async () => {
       while (nextIdx < list.length) {
         const idx = nextIdx++;
-        const file = list[idx];
-        const task = FG.ui.progress.create(file.name);
+        const item = list[idx];
+        const display = item.label || item.file.name;
+        const task = FG.ui.progress.create(display);
         try {
-          const r = await uploadOne(file, modeState, task, resolveConflict);
+          const r = await uploadOne(item.file, item.parentId, modeState, task, resolveConflict, display);
           if (r && r.skipped) {
             task.remove();
-            FG.ui.toast('已跳过：' + file.name);
+            FG.ui.toast('已跳过：' + display);
           } else {
             task.done();
           }
@@ -495,10 +500,10 @@ export function uploadModule(FG) {
           const msg = err && err.message ? err.message : '上传失败';
           if (msg === '已取消上传') {
             task.remove();
-            FG.ui.toast('已取消：' + file.name);
+            FG.ui.toast('已取消：' + display);
           } else {
             task.fail(msg.length > 24 ? '失败' : msg);
-            FG.ui.toast(msg + '：' + file.name, true);
+            FG.ui.toast(msg + '：' + display, true);
           }
         }
       }

@@ -374,6 +374,159 @@ export function appModule(FG) {
     if (input) input.click();
   }
 
+  // ===== 拖拽上传 =====
+  // 文件放进当前目录；文件夹先按相对结构建目录再上传。
+  // 目标里已有同名文件夹时合并进去（文件管理器语义），同名的是文件才改用「保留两者」。
+  function dropBlockedReason() {
+    if (state.trashMode) return '回收站中不能上传文件';
+    if (state.anonymous) return '请先登录后再操作';
+    if (state.loading) return '正在加载，请稍候再试';
+    return '';
+  }
+
+  function takeEntries(dt) {
+    const out = [];
+    const items = dt && dt.items;
+    if (!items || !items.length) return out;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item || item.kind !== 'file' || !item.webkitGetAsEntry) continue;
+      const entry = item.webkitGetAsEntry();
+      if (entry) out.push(entry);
+    }
+    return out;
+  }
+
+  function entryFile(entry) {
+    return new Promise((resolve, reject) => entry.file(resolve, reject));
+  }
+
+  async function ensureDropDir(rawName, parentId) {
+    const name = FG.naming.sanitizeName(rawName);
+    let candidate = name;
+    for (let i = 0; i < 100; i++) {
+      const res = await apiPost('/api/mkdir', { parentId, name: candidate });
+      if (res.ok && res.data && res.data.id) return res.data.id;
+      if (res.status === 409 && res.data) {
+        if (res.data.clashKind === 'dir' && res.data.clashId) return res.data.clashId;
+        candidate = FG.naming.buildCandidate(name, i + 1);
+        continue;
+      }
+      toast((res.data && res.data.error) || '创建文件夹失败：' + candidate, true);
+      return null;
+    }
+    toast('同名文件夹过多，已跳过：' + name, true);
+    return null;
+  }
+
+  async function collectDrop(entries, parentId) {
+    const uploads = [];
+    const failed = [];
+    async function walk(entry, targetId, prefix) {
+      const label = prefix ? prefix + '/' + entry.name : entry.name;
+      if (entry.isFile) {
+        try {
+          uploads.push({ file: await entryFile(entry), parentId: targetId, label: prefix ? label : '' });
+        } catch (e) {
+          failed.push(label);
+        }
+        return;
+      }
+      if (!entry.isDirectory) return;
+      const dirId = await ensureDropDir(entry.name, targetId);
+      if (dirId == null) {
+        failed.push(label);
+        return;
+      }
+      let reader;
+      try {
+        reader = entry.createReader();
+      } catch (e) {
+        failed.push(label);
+        return;
+      }
+      // readEntries 一次只给一批，必须读到空批次为止
+      for (;;) {
+        let batch;
+        try {
+          batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        } catch (e) {
+          failed.push(label);
+          return;
+        }
+        if (!batch || !batch.length) break;
+        for (const child of batch) await walk(child, dirId, label);
+      }
+    }
+    for (const entry of entries) await walk(entry, parentId, '');
+    return { uploads, failed };
+  }
+
+  async function uploadDropped(entries, fileList) {
+    if (!entries.length) {
+      const files = Array.from(fileList || []);
+      if (files.length) await FG.upload.run(files);
+      return;
+    }
+    const { uploads, failed } = await collectDrop(entries, state.dirId || null);
+    if (failed.length) toast('已跳过 ' + failed.length + ' 项：' + failed[0], true);
+    if (uploads.length) {
+      await FG.upload.run(uploads);
+    } else if (!failed.length) {
+      toast('已创建文件夹（没有可上传的文件）');
+      await refresh();
+    } else {
+      await refresh();
+    }
+  }
+
+  function wireDropzone() {
+    const overlay = document.getElementById('drop-overlay');
+    if (!overlay) return;
+    const tip = overlay.querySelector('.drop-tip');
+    let depth = 0;
+    const hasFiles = (ev) => {
+      const dt = ev.dataTransfer;
+      return !!dt && Array.prototype.indexOf.call(dt.types || [], 'Files') >= 0;
+    };
+    window.addEventListener('dragenter', (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      depth += 1;
+      if (!dropBlockedReason()) {
+        if (tip) tip.textContent = '松开鼠标，将上传到 ' + (state.path ? '/' + state.path : '根目录');
+        overlay.classList.add('show');
+      }
+    });
+    window.addEventListener('dragover', (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = dropBlockedReason() ? 'none' : 'copy';
+    });
+    window.addEventListener('dragleave', (ev) => {
+      if (!hasFiles(ev)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) overlay.classList.remove('show');
+    });
+    window.addEventListener('drop', (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      depth = 0;
+      overlay.classList.remove('show');
+      const reason = dropBlockedReason();
+      if (reason) {
+        toast(reason, true);
+        return;
+      }
+      // entry 和 files 都必须在事件回调里同步取出，await 之后 DataTransfer 就失效了
+      const entries = takeEntries(ev.dataTransfer);
+      const files = ev.dataTransfer.files;
+      uploadDropped(entries, files).catch((err) => {
+        toast('拖拽上传失败：' + (err && err.message ? err.message : err), true);
+      });
+    });
+  }
+
   function wire() {
     const mk = document.getElementById('btnMkdir');
     if (mk) mk.addEventListener('click', mkdir);
@@ -400,6 +553,7 @@ export function appModule(FG) {
         FG.listing.render();
       });
     }
+    wireDropzone();
   }
 
   // 登录状态：未启用登录时按钮隐藏；启用后显示“登录/退出”，未登录时禁用写操作
