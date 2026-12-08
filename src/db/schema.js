@@ -76,6 +76,50 @@ const SCHEMA_SQL = [
     blocked_until INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS auth_throttle_first ON auth_throttle(first_at)`,
+
+  // 站点配置：安装向导写入，启动时覆盖到 env 上。
+  // 放在库里而不是 .env，备份/迁移只要带走 .sqlite 一个文件。
+  `CREATE TABLE IF NOT EXISTS settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+
+  // 数据库备份记录：每份备份都是一个 Telegram 文档（file_id 指向频道里的消息）
+  `CREATE TABLE IF NOT EXISTS backups (
+    id         TEXT PRIMARY KEY,
+    file_id    TEXT NOT NULL,
+    message_id INTEGER,
+    name       TEXT NOT NULL,
+    size       INTEGER NOT NULL,
+    sha256     TEXT,
+    kind       TEXT NOT NULL DEFAULT 'manual',
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS backups_created ON backups(created_at DESC)`,
+
+  // NAS 慢速上传（Watch Folder）的任务队列：
+  // 文件落进 INBOX_DIR → 入队 → 分片流式中继到 Telegram → 完成后源文件移入 done/。
+  // node_id 指向上传中的 nodes 行；重启后按 status 续传，已传分片靠 file_parts 跳过。
+  `CREATE TABLE IF NOT EXISTS upload_jobs (
+    id             TEXT PRIMARY KEY,
+    file_path      TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    target_path    TEXT,
+    size           INTEGER NOT NULL,
+    mtime          INTEGER,
+    node_id        TEXT,
+    chunk_size     INTEGER,
+    chunk_count    INTEGER,
+    uploaded_count INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','uploading','paused','done','failed')),
+    error          TEXT,
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS upload_jobs_status ON upload_jobs(status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS upload_jobs_path ON upload_jobs(file_path)`,
 ];
 
 let schemaReady = false;

@@ -17,7 +17,7 @@ services:
     # 修改源码后想本地构建：注释掉上面的 image 行，放开下面这行
     # build: .
     container_name: file-go
-    # 配置错误时最多重试 5 次再停，避免缺 .env 时无限重启刷日志
+    # 启动失败时最多重试 5 次再停（比如数据卷只读、端口被占用），避免无限重启刷日志
     restart: on-failure:5
     # 宿主机 8089 → 容器 8080。只想给本机反代/隧道用时改成 "127.0.0.1:8089:8080"
     ports:
@@ -25,7 +25,10 @@ services:
     volumes:
       - ./data:/data
     env_file:
-      - .env
+      # 可选：没有 .env 也能启动，配置在网页安装页 /setup 里写进数据库。
+      # 需要 Docker Compose ≥ 2.24（旧版本不支持 required，可先 `touch .env`）。
+      - path: .env
+        required: false
     # 限制日志大小，避免长时间运行撑爆磁盘
     logging:
       driver: "json-file"

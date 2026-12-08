@@ -45,6 +45,21 @@ import {
   handlePart,
   handleStatus,
 } from './routes/upload.js';
+import { handleSetupPage, handleSetupSubmit, handleSetupTest } from './routes/setup.js';
+import {
+  handleAccountInfo,
+  handleAccountPage,
+  handleAccountPassword,
+  handleAccountRelay,
+  handleAccountSettings,
+  handleBackupCreate,
+  handleBackupDelete,
+  handleBackupDownload,
+  handleBackupList,
+  handleBackupRestore,
+  handleRestart,
+} from './routes/account.js';
+import { ensureSettings, isInstalled } from './settings.js';
 
 // ID 是 16 位 base62；旧的 10 位 ID 也继续接受
 const ID = '([A-Za-z0-9]{6,32})';
@@ -55,6 +70,8 @@ const RE_UPLOAD_ABORT = new RegExp(`^/api/upload/${ID}/abort$`);
 const RE_MANIFEST = new RegExp(`^/api/files/${ID}/manifest$`);
 const RE_FILE = new RegExp(`^/file/${ID}$`);
 const RE_SHARE = new RegExp(`^/i/${ID}$`);
+const RE_BACKUP_DOWNLOAD = new RegExp(`^/api/backup/${ID}/download$`);
+const RE_BACKUP_RESTORE = new RegExp(`^/api/backup/${ID}/restore$`);
 
 const API_POST = {
   '/api/mkdir': handleMkdir,
@@ -107,6 +124,34 @@ export default {
         }
       }
 
+      // --- 站点配置：库里的值覆盖环境变量（安装向导写库后立即生效） ---
+      await ensureSettings(env);
+
+      // --- 未安装：只开放安装向导，其余路径（含 API）一律引导过去 ---
+      if (!(await isInstalled(env))) {
+        if (pathname === '/setup' && (method === 'GET' || method === 'HEAD')) {
+          return handleSetupPage();
+        }
+        if (pathname === '/api/setup' && method === 'POST') return handleSetupSubmit(env, request);
+        if (pathname === '/api/setup/test' && method === 'POST') return handleSetupTest(env, request);
+        if (pathname.startsWith('/api/') || pathname === '/webhook') {
+          return json({ error: '尚未安装', setup: '/setup' }, 403, { 'Cache-Control': 'no-store' });
+        }
+        return new Response(null, {
+          status: 302,
+          headers: { Location: '/setup', 'Cache-Control': 'no-store' },
+        });
+      }
+
+      // 已安装还访问 /setup：有会话回首页，没会话去登录
+      if (pathname === '/setup' && (method === 'GET' || method === 'HEAD')) {
+        const session = await currentSession(env, request);
+        return new Response(null, {
+          status: 302,
+          headers: { Location: session.ok ? '/' : '/login', 'Cache-Control': 'no-store' },
+        });
+      }
+
       // --- WebDAV：自带 Basic 认证，放在 OPTIONS 快捷返回之前 ---
       if (pathname === DAV_PREFIX || pathname.startsWith(DAV_PREFIX + '/')) {
         return handleDav(env, request, url);
@@ -154,13 +199,43 @@ export default {
         const write = isWriteMethod(method);
         if (write && !session.ok) return unauthorized();
         if (write && !checkCsrf(request, url)) return csrfRejected();
-        // 回收站属于登录用户的私有内容，无论是否开放读都要求会话
-        if (!session.ok && pathname === '/api/trash') return unauthorized();
+        // 回收站与个人中心属于登录用户的私有内容，无论是否开放读都要求会话
+        if (!session.ok && (pathname === '/api/trash' || pathname === '/api/account' || pathname.startsWith('/api/backup'))) {
+          return unauthorized();
+        }
         if (!session.ok && readLocked(env) && !isPublicReadPath(pathname)) {
           if (pathname.startsWith('/api/')) return unauthorized();
           return loginRedirect(url);
         }
       }
+
+      // --- 个人中心：页面、账号设置与数据库备份 ---
+      if (pathname === '/account' && (method === 'GET' || method === 'HEAD')) {
+        return handleAccountPage(env, request);
+      }
+      if (pathname === '/api/account' && method === 'GET') return handleAccountInfo(env);
+      if (method === 'POST' && pathname === '/api/account/settings') {
+        return handleAccountSettings(env, request);
+      }
+      if (method === 'POST' && pathname === '/api/account/relay') {
+        return handleAccountRelay(env, request);
+      }
+      if (method === 'POST' && pathname === '/api/account/password') {
+        return handleAccountPassword(env, request);
+      }
+      if (pathname === '/api/backup') {
+        if (method === 'GET') return handleBackupList(env);
+        if (method === 'POST') return handleBackupCreate(env);
+        if (method === 'DELETE') return handleBackupDelete(env, url);
+      }
+      let bm;
+      if ((bm = pathname.match(RE_BACKUP_DOWNLOAD)) && method === 'GET') {
+        return handleBackupDownload(env, bm[1]);
+      }
+      if ((bm = pathname.match(RE_BACKUP_RESTORE)) && method === 'POST') {
+        return handleBackupRestore(env, bm[1]);
+      }
+      if (pathname === '/api/restart' && method === 'POST') return handleRestart(env);
 
       // --- 分片上传 ---
       let m;
@@ -204,7 +279,7 @@ export default {
 
       // --- 页面：其余 GET 一律回单页应用，路径由前端从地址栏解析 ---
       if (method === 'GET') {
-        return new Response(renderPage(), {
+        return new Response(renderPage({ siteName: env.SITE_NAME, account: authEnabled(env) }), {
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         });
       }

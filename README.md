@@ -8,15 +8,15 @@
 
 需要：一个 Telegram Bot、一个私有频道，以及能访问 Cloudflare 的 NAS（Node ≥ 22.13 或 Docker）。
 
-1. **部署 Worker 中继**：按下方「① Worker 中继」创建 Bot/频道，设置 `BOT_TOKEN`、`CHAT_ID`，先 `npx wrangler deploy` 拿到 Worker 地址。
-2. **生成 NAS 配置**：在项目目录运行 `npm run setup`，填入 Worker 地址；`RELAY_KEY` 可以留空自动生成，登录密码也在这里设置。脚本会写好 `.env`。
-3. **同步中继密钥**：打开 `.env` 复制 `RELAY_KEY`，在 Worker 项目执行 `npx wrangler secret put RELAY_KEY`。
-4. **启动 NAS**：`npm start`，或 `docker compose up -d`（默认拉取 GHCR 预构建镜像，详见 `DOCKER.md`）。浏览器打开 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`）。
+1. **部署 Worker 中继**：按下方「① Worker 中继」创建 Bot/频道，先设好 `BOT_TOKEN`、`CHAT_ID`，再把 `RELAY_KEY` 设成一串随机值（例如 `openssl rand -hex 32`），`npx wrangler deploy` 后记下 Worker 地址。
+2. **启动 NAS**：`npm start`，或 `docker compose up -d`（默认拉取 GHCR 预构建镜像，详见 `DOCKER.md`）。
 
    无法直连 GHCR 的 NAS：到 **Releases** 下载 `file-go-latest-amd64.tar.gz`（或 `-arm64`），`docker load -i` 导入后同样 `docker compose up -d`。
-5. **回填 NAS_URL**：把 NAS 的公网地址填进 `wrangler.toml` 的 `NAS_URL`，再执行一次 `npx wrangler deploy`，Bot 文件入库才会通。
+3. **打开安装页**：浏览器访问 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`），会自动跳到 `/setup`。填 Worker 地址、刚才的 `RELAY_KEY`、管理员密码和站点名，点「完成安装」。**配置写进数据库**（`settings` 表），不需要先准备 `.env`。
+4. **回填 NAS_URL**：把 NAS 的公网地址填进 `wrangler.toml` 的 `NAS_URL`，再执行一次 `npx wrangler deploy`，Bot 文件入库才会通。
+5. 之后所有配置都在网页右上角的 **个人中心**（`/account`）里改：站点名、公开只读、中继地址/密钥、管理员密码、数据库备份。
 
-端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。
+端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。习惯命令行的话，`npm run setup` 仍可用（生成 `.env`），但不再是启动的必需品：数据库里的配置优先级更高。
 
 ## ✨ 核心特性
 
@@ -34,6 +34,9 @@
 - **Windows 式操作**：点击/Ctrl/Shift 选择、右键菜单、F2 重命名、Delete 删除、Enter 打开、地址栏反映目录、浏览器前进后退跟随目录。
 - **命名规则**：禁止 `< > : " / \ | ? *`、控制字符、结尾点或空格，以及 `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`；同名按大小写不敏感判定；冲突弹窗支持替换 / 保留两者 / 跳过。
 - **定时清理**：NAS 进程内每 5 分钟删待清理的 Telegram 消息（每次 ≤40，经中继批量删除）并回收过期上传会话（每次 ≤20），替代 Worker Cron。
+- **网页安装向导**：首次启动自动跳到 `/setup`，填中继地址/密钥、管理员密码、站点名即可；**配置存进 SQLite 的 `settings` 表**，不再依赖 `.env`，换机器时数据库跟着走。
+- **个人中心**（`/account`）：改站点名、公开只读、中继地址与密钥、管理员密码，查看容量统计（文件数/占用/回收站/分片数）和备份列表。
+- **数据库备份到 Telegram**：`VACUUM INTO` 生成一致性快照 → gzip → 经中继上传成频道文档；支持手动/自动备份（可设间隔与保留份数）、下载 `.sqlite.gz`、一键恢复（解压到 `<DB_PATH>.restore`，重启时换入），站点配置也都在备份里。
 
 ## 🧭 为什么这样拆
 
@@ -74,8 +77,10 @@
 src/
   relay.js            ★ Worker 中继入口：上传/下载/删消息/发消息/Webhook 转发
   relay-client.js     NAS 侧客户端：带 X-Relay-Key 调中继
-  index.js            NAS 路由分发、Webhook 密钥校验
-  config.js           环境变量默认值、校验与中继地址规范化
+  index.js            NAS 路由分发、Webhook 密钥校验、安装状态判断
+  config.js           进程级变量（HOST/PORT/DB_PATH/TRUST_PROXY）、中继地址规范化与校验
+  settings.js         配置入库：settings 表读写、安装状态、口令/会话密钥生成
+  backup.js           VACUUM INTO → gzip → 中继上传；备份列表、下载、恢复、自动备份
   auth.js             会话 Cookie 签名、PBKDF2 口令校验、CSRF 判断
   range.js            Range 解析、分片映射
   telegram.js         Bot API 原语（仅中继 Worker 打包使用）
@@ -91,8 +96,11 @@ src/
     naming.js         冲突检测与「保留两者」命名
     idem.js           Telegram update_id 去重
     throttle.js       登录失败限速
+    settings.js       settings 表读写（配置与 meta 安装标记）
   routes/
     common.js         请求体解析、冲突策略、no-store
+    setup.js          /setup 安装页与安装接口（含中继连通性测试）
+    account.js        /account 个人中心：站点/中继/改密码/备份/恢复/重启
     list.js           /api/list、/api/tree
     items.js          /api/mkdir、rename、move、copy、delete、restore
     trash.js          /api/trash
@@ -116,20 +124,23 @@ src/
     app.js            路由、状态、API 封装与入口
     icons.js          文件夹/文件 SVG 图标
     util.js           页面共用的 sleep / SHA-256
+    shell.js          安装页/个人中心共用的 HTML 外壳与样式
+    setup.js          安装向导页面
+    account.js        个人中心页面
     login.js          登录页
 test/                 断言脚本，node 直接跑，不依赖测试框架
   run.mjs             自动发现并逐个运行 *.test.mjs
-  helpers/            node:sqlite 驱动、假 Telegram、断言计数
+  helpers/            node:sqlite 驱动、假 Telegram/中继、断言计数
   fixtures/           命名规则共享向量
-  *.test.mjs          共 769 条断言
+  *.test.mjs          共 927 条断言
 scripts/
-  setup.mjs           交互式生成 .env（中继、登录密码）
+  setup.mjs           可选的命令行配置向导（生成 .env；网页 `/setup` 是推荐方式）
   dev-harness.mjs     假 Telegram + 内存库：NAS 8791、中继 8792
   check-inline.mjs    编译页面内联脚本，兜住语法/转义错误
   hash-password.mjs   生成 PASSWORD_HASH / SESSION_SECRET（输出已带单引号）
   import-legacy.mjs   把旧 D1 导出的 SQL 导入 NAS 的 SQLite
-server.mjs            NAS 入口：Node HTTP → 应用 fetch，带反代头与定时清理
-.env.example          NAS 配置模板（RELAY_URL / RELAY_KEY / 登录 …）
+server.mjs            NAS 入口：Node HTTP → 应用 fetch，带反代头、定时清理与备份、启动时换入恢复库
+.env.example          可选的进程级变量模板（HOST/PORT/DB_PATH/TRUST_PROXY 等）
 Dockerfile            容器镜像（node:22-alpine，删除 npm/corepack/yarn 瘦身），数据卷挂 /data
 docker-compose.yml    一条命令起服务（默认拉取 GHCR 预构建镜像）
 DOCKER.md             Docker 部署完整文档（环境变量、启动、备份、FAQ）
@@ -139,10 +150,10 @@ DOCKER.md             Docker 部署完整文档（环境变量、启动、备份
 ## 🧪 本地开发与测试
 
 ```bash
-npm run setup     # 交互式生成 .env（首次部署推荐）
-npm test          # 自动运行 test/*.test.mjs：命名 / 图标 / 登录 / Range / 数据层 / 驱动 / 中继 / 上传 / 下载 / 元数据 / 分享 / WebDAV / Webhook / Cron / 健康检查
+npm start         # NAS 入口：跑在 http://127.0.0.1:8080，首次访问会跳到 /setup 安装
+npm test          # 自动运行 test/*.test.mjs：命名 / 图标 / 登录 / Range / 数据层 / 驱动 / 中继 / 上传 / 下载 / 元数据 / 分享 / WebDAV / Webhook / Cron / 安装与备份 / 健康检查
 npm run check     # 编译页面内联脚本
-npm start         # NAS 入口：读 .env，跑在 http://127.0.0.1:8080，本地 SQLite 文件
+npm run setup     # 可选：命令行生成 .env（网页安装页是推荐方式）
 npm run harness   # 本地夹具：NAS http://127.0.0.1:8791 + 中继 http://127.0.0.1:8792，假 Telegram + 内存库
 npm run dev       # wrangler dev（只起中继 Worker，需要 .dev.vars 提供 BOT_TOKEN / CHAT_ID / RELAY_KEY）
 npm run deploy    # 部署中继 Worker 到 Cloudflare
@@ -162,9 +173,9 @@ NAS 入口在进程内每 5 分钟跑一次清理，Worker 中继无 Cron、无 
 
 ## 🔐 登录与权限
 
-- **只有同时配置 `PASSWORD_HASH` 和 `SESSION_SECRET` 才启用登录**。两项都不配时，任何能访问本站的人都能浏览、上传和删除；公网部署请务必运行 `npm run setup` 设置密码（向导默认启用登录）。
+- **安装向导会生成 `PASSWORD_HASH` 与 `SESSION_SECRET` 并写进数据库**，装好即为“需要登录”的私有站点。没有这两项时站点会停在 `/setup`，走完向导即可。
 - **启用登录后默认是私有站点**：首页、`/api/list`、`/api/tree`、`/file/:id` 都要登录才能看，未登录访问首页会 302 跳到 `/login?next=…`。
-- **想要公开文件列表**：加变量 `PUBLIC_READ="1"` 回到“读公开、只保护写”的模式，列表和预览任何人可访问。
+- **想要公开文件列表**：在个人中心打开「公开只读」（即 `PUBLIC_READ=1`），回到“读公开、只保护写”的模式，列表和预览任何人可访问。
 - **回收站只有登录可见**：启用登录后，未登录访问 `/api/trash` 返回 401，页面上的回收站按钮也只对登录用户显示。
 - **写必须登录**：新建/改名/移动/复制/删除/恢复/上传都要求会话，并带 `X-File-Go-Csrf: 1` 头；缺会话 401，缺头 403。未登录的访客操作时只弹出提示，不会被强制带到登录页。
 - 会话是 HMAC 签名的 Cookie（`fg_session`，HttpOnly、SameSite=Lax、https 下带 Secure），默认 168 小时，可用 `SESSION_TTL_HOURS` 调整。签名密钥混入了口令哈希，**改密码会让所有旧会话立即失效**。
@@ -172,8 +183,10 @@ NAS 入口在进程内每 5 分钟跑一次清理，Worker 中继无 Cron、无 
 - 连续失败 5 次开始限速：15 分钟窗口内每次再失败，封禁时长 30s 起翻倍、上限 15 分钟，返回 429 + `Retry-After`；记录存在 `auth_throttle`，定时清理一天前的行。
 
 ```bash
+# 口令在个人中心「修改密码」里改（会换发会话，其它设备立即失效）。
+# 不想要网页版时，也可命令行生成后写进 .env（数据库里的配置优先）：
 node scripts/hash-password.mjs "你的密码"   # 同时生成 PASSWORD_HASH 与 SESSION_SECRET
-# NAS：把这两项写进 .env（参考 .env.example）；中继 Worker 不参与登录
+# NAS：写进 .env 或直接更新 settings 表；中继 Worker 不参与登录
 ```
 
 ## 🌐 公开分享
@@ -188,14 +201,14 @@ node scripts/hash-password.mjs "你的密码"   # 同时生成 PASSWORD_HASH 与
 
 ## 🗂️ WebDAV（/dav）
 
-挂载点固定为 `https://<域名>/dav`，用 Basic 认证。**默认不启用**：NAS 的 `.env` 里同时设置 `WEBDAV_USER` 与 `WEBDAV_PASS` 后才会工作；两项都留空时 `/dav` 返回 503，只设一项启动时会告警且仍然 503。
+挂载点固定为 `https://<域名>/dav`，用 Basic 认证。**默认不启用**：同时设置 `WEBDAV_USER` 与 `WEBDAV_PASS` 后才会工作（写进 `.env` 或数据库 `settings` 表都可以）；两项都留空时 `/dav` 返回 503，只设一项启动时会告警且仍然 503。
 
 ```bash
 # Windows 资源管理器 / macOS Finder 都能直接加这个地址
 \\<域名>@SSL\dav            # Windows 里也可以“映射网络驱动器”
 https://<域名>/dav         # macOS Finder：前往 → 连接服务器
 
-# 命令行（用户名/口令换成你在 .env 里设的值）
+# 命令行（用户名/口令换成你设置的值）
 curl -u <WEBDAV_USER>:<WEBDAV_PASS> -X PROPFIND -H 'Depth: 1' https://<域名>/dav/
 curl -u <WEBDAV_USER>:<WEBDAV_PASS> -T note.txt https://<域名>/dav/docs/note.txt
 curl -u <WEBDAV_USER>:<WEBDAV_PASS> https://<域名>/dav/docs/note.txt
@@ -237,38 +250,32 @@ https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=https://<worker 域名>/w
 
 ### ② NAS 控制面
 
-1. 生成配置（推荐）：
-
-```bash
-npm run setup
-```
-
-向导会依次询问 Worker 地址、`RELAY_KEY`（留空自动生成）和登录密码，然后写出 `.env`；已有 `.env` 会先备份。也可以手动复制 `.env.example`，用 `node scripts/hash-password.mjs "你的密码"` 生成登录项：
-
-```bash
-RELAY_URL=https://<worker 域名>    # 上面记下的地址
-RELAY_KEY=<与 wrangler secret 相同的值>
-PASSWORD_HASH='pbkdf2-sha256$...'  # 含 $，必须用单引号包住，否则 compose 会当变量替换
-SESSION_SECRET='...'
-```
-
-NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
-
-2. 启动，二选一：
+1. 启动，二选一：
 
 ```bash
 npm start                          # 直接跑（Node ≥ 22.13；默认只听 127.0.0.1:8080，要给局域网访问加 HOST=0.0.0.0）
 docker compose up -d --build       # 或容器，数据在 ./data 卷；宿主机 8089 → 容器 8080（默认拉取远端镜像，去掉 --build）
 ```
 
-启动时会先做配置自检，**配置错误直接退出（exit 1）**并给出具体原因：
+2. 浏览器打开站点，会自动跳到 **`/setup` 安装页**，填三项后点「完成安装」：
 
-- `RELAY_URL` / `RELAY_KEY` 缺失，或 `RELAY_URL` 不是合法 http(s) 地址；
-- `PASSWORD_HASH` 与 `SESSION_SECRET` 只设了一个；
-- `PASSWORD_HASH` 格式不合法（常见原因是 compose 把 `$` 吃掉了，按上面加单引号）；
-- `WEBDAV_USER` / `WEBDAV_PASS` 只设了一个（仅告警，WebDAV 不启用）。
+- **Worker 中继地址**：上面记下的 `https://<worker 域名>`（页面上的「测试连接」会真的去 ping 中继）；
+- **中继密钥**：与 `wrangler secret` 里的 `RELAY_KEY` **完全一致**，至少 16 个字符；
+- **管理员密码**（≥ 6 位）与可选站点名、公开只读开关。
 
-之后会 `GET /relay/ping` 探测中继：连不上、401（密钥不一致）、非 2xx 都只**打印诊断并继续启动**，请求时会重试。容器设置了 `restart: on-failure:5`，配置错误最多重试 5 次就停，不会无限重启刷日志。看日志：`docker compose logs -f file-go`。
+提交后配置写进数据库 `settings` 表，并直接登录首页。此后 `/setup` 自动关闭，改动都去 **个人中心**。
+
+> 仍然可以用 `.env`（`npm run setup` 或手写）做首次配置：`RELAY_URL` + `RELAY_KEY` 同时存在时会被视为“已安装”，首次启动自动写进数据库。数据库里的值优先，想临时改端口/路径这类进程级变量时才需要 `.env`。
+
+NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
+
+启动时的配置自检现在只**告警**（首次安装必须能进安装页）：
+
+- `RELAY_URL` 不是合法 http(s) 地址，或 `RELAY_KEY` 太短；
+- `PASSWORD_HASH` 格式不合法（常见原因是 compose 把 `$` 吃掉了，写进 `.env` 时加单引号）；
+- `WEBDAV_USER` / `WEBDAV_PASS` 只设了一个（WebDAV 不启用）。
+
+中继探测 `GET /relay/ping` 连不上、401（密钥不一致）、非 2xx 也只打印诊断并继续启动，请求时会重试。看日志：`docker compose logs -f file-go`。
 
 3. 选择对外访问方式（三选一）：
 
@@ -287,7 +294,19 @@ curl http://127.0.0.1:8089/healthz        # 不需要登录；DB 可用返回 20
 curl -H "X-Relay-Key: $RELAY_KEY" https://<worker 域名>/relay/ping   # 中继鉴权与连通性
 ```
 
-数据只有一个文件：`data/filego.sqlite`（容器内是 `/data` 卷），备份它即可。
+数据只有一个文件：`data/filego.sqlite`（容器内是 `/data` 卷），站点配置（`settings` 表）也在里面，**拷走它等于连配置一起搬迁**。`data/backups/` 只是生成快照时的临时目录，随时可以删。
+
+### 💾 数据库备份与恢复
+
+个人中心 →「数据库备份」：
+
+- **立即备份**：`VACUUM INTO` 出一致性快照（WAL 下并发读安全）→ gzip → 经中继上传成 Telegram 频道文档，记录写在 `backups` 表；备份里包含目录树、分片引用和全部站点配置。
+- **自动备份**：打开开关并设间隔（默认 24 小时）与保留份数（默认 7）；NAS 进程内每 5 分钟检查一次，到点才真正备份，超出的旧备份连同频道消息一起删掉。
+- **下载**：列表里点「下载」拿到 `.sqlite.gz`，可以自己再存一份到别处。
+- **恢复**：点「恢复」→ 服务端把备份取回来解压成 `data/filego.sqlite.restore` → 提示重启。**重启进程**（`docker compose restart` 或 `npm start` 重启）时，`server.mjs` 会先校验文件头，再把旧库改名为 `.before-restore`、把恢复库换到位；坏文件会被忽略并保留原库。
+- 恢复不会动 Telegram 里已有的分片消息：备份里的 `file_parts` 引用的还是那些消息，文件照常能下载。故障时可以用较旧的元数据救回目录结构。
+
+> 手动恢复也可以：停服务 → 把备份解压成 `data/filego.sqlite` → 启动。运行中直接覆盖文件会被 WAL 和打开的句柄写坏，所以网页端只做“暂存 + 重启换入”。
 
 ### ☁️ 旧方案：Cloudflare Workers + D1
 
@@ -339,4 +358,4 @@ docker compose start file-go
 - **回收站只恢复顶层项**：删除目录后整棵子树共享 `trash_id`，恢复目录会一起恢复；子项不能单独恢复。
 - **孤儿分片清理不保证 100%**：`deleteMessage` 受 Bot 权限与消息时效限制，删不掉的消息仍会从待删队列移除，接受少量残留。
 - **批量操作上限 8 项**：前端自动分批，避免单个请求长时间占用连接。
-- **备份**：所有元数据都在 `data/filego.sqlite` 一个文件里（WAL 模式，运行中拷贝请连同 `-wal`/`-shm` 或先停服务）。
+- **备份**：元数据都在 `data/filego.sqlite` 一个文件里（WAL 模式；运行中直接拷贝请连同 `-wal`/`-shm`，或停服务）。推荐用个人中心的「立即备份」——快照经中继存进 Telegram，顺手还能换机器。

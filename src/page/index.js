@@ -96,6 +96,28 @@ function buildApp() {
   return parts.join('\n');
 }
 
-export function renderPage() {
-  return PRE + CSS + MID + buildApp() + POST;
+const ACCOUNT_LINK = '<a class="icon-btn" id="btnAccount" href="/account">个人中心</a>\n      ';
+
+// 站点名来自数据库（个人中心可改），插进 HTML 前先转义
+function escText(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function renderPage(opts = {}) {
+  const siteName = opts.siteName || 'File-Go！';
+  const title = escText(siteName);
+  let head = PRE;
+  let mid = MID;
+  if (title !== 'File-Go！') {
+    head = head.replace('<title>File-Go！</title>', '<title>' + title + '</title>');
+    mid = mid.replace('<h1 id="pageTitle">File-Go！</h1>', '<h1 id="pageTitle">' + title + '</h1>');
+  }
+  if (opts.account) {
+    mid = mid.replace('<a class="icon-btn" id="btnAuth"', ACCOUNT_LINK + '<a class="icon-btn" id="btnAuth"');
+  }
+  return head + CSS + mid + buildApp() + POST;
 }

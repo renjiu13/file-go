@@ -2,12 +2,14 @@
 // 监听地址默认只回环，适合放在 Cloudflare Tunnel / Nginx 后面；容器里用 HOST=0.0.0.0。
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import worker from './src/index.js';
 import { openSqliteD1 } from './src/db/driver.js';
 import { initSchema } from './src/db/schema.js';
 import { runCleanup } from './src/cron.js';
+import { applySettings, isInstalled } from './src/settings.js';
+import { hasSqliteMagic, maybeAutoBackup } from './src/backup.js';
 import { authEnabled, readLocked } from './src/auth.js';
 import { MAX_REQUEST_BYTES, normalizeBaseUrl, readServerSettings, validateEnv } from './src/config.js';
 
@@ -23,10 +25,9 @@ if (settings.port === null) {
   process.exit(1);
 }
 const { errors, warnings } = validateEnv(process.env);
-if (errors.length) {
-  for (const message of errors) console.error(message);
-  process.exit(1);
-}
+// 配置校验只提示、不拦截：首次部署还没安装，页面会引导到 /setup。
+// 真正的“缺配置”判断由安装状态决定（见 src/settings.js 的 isInstalled）。
+for (const message of errors) console.warn(message);
 for (const message of warnings) console.warn(message);
 
 const HOST = settings.host;
@@ -35,9 +36,39 @@ const DB_PATH = resolve(settings.dbPath);
 const TRUST_PROXY = settings.trustProxy;
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
+
+// 恢复备份：个人中心把下载到的 .sqlite 暂存为 <DB_PATH>.restore，
+// 进程启动时换入（运行中替换文件会被 WAL 和打开的句柄写坏）。
+function swapRestoreFile() {
+  const staged = DB_PATH + '.restore';
+  if (!existsSync(staged)) return false;
+  if (!hasSqliteMagic(staged)) {
+    console.error('发现备份暂存文件但不是有效的 SQLite，已忽略：' + staged);
+    return false;
+  }
+  const backup = DB_PATH + '.before-restore';
+  try {
+    if (existsSync(DB_PATH)) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        try { if (existsSync(DB_PATH + suffix)) renameSync(DB_PATH + suffix, backup + suffix); } catch { /* 忽略 */ }
+      }
+    }
+    renameSync(staged, DB_PATH);
+    console.log('已从备份恢复数据库，旧库备份为：' + backup);
+    return true;
+  } catch (err) {
+    console.error('恢复数据库失败：', err.message);
+    return false;
+  }
+}
+
+swapRestoreFile();
+
 const { DB, db } = openSqliteD1(DB_PATH);
-const env = { ...process.env, DB };
+const env = { ...process.env, DB, DB_PATH };
 await initSchema(env);
+// settings 表里的配置覆盖 .env（安装向导之后以数据库为准）
+await applySettings(env);
 
 // 取请求头的第一个值（逗号分隔的多值场景，比如 X-Forwarded-*）
 const firstHeaderValue = (v) => String(v || '').split(',')[0].trim();
@@ -137,6 +168,8 @@ const server = http.createServer(async (req, res) => {
 const CLEAN_INTERVAL = 5 * 60 * 1000;
 const timer = setInterval(() => {
   runCleanup(env).catch((err) => console.error('清理任务失败:', err));
+  // 自动备份：到点才真正执行（间隔由 BACKUP_INTERVAL_HOURS 控制）
+  maybeAutoBackup(env).catch((err) => console.error('自动备份失败:', err));
 }, CLEAN_INTERVAL);
 timer.unref();
 
@@ -161,6 +194,7 @@ const mode = !authEnabled(env)
 // 启动自检只提示、不退出：中继暂时不可达时仍可浏览本地元数据
 async function probeRelay() {
   const base = normalizeBaseUrl(env.RELAY_URL);
+  if (!base) return; // 还没安装，中继地址留空
   try {
     const res = await fetch(base + '/relay/ping', {
       headers: { 'X-Relay-Key': String(env.RELAY_KEY || '') },
@@ -183,6 +217,11 @@ async function probeRelay() {
 server.listen(PORT, HOST, () => {
   console.log('File-Go 运行在 http://' + HOST + ':' + PORT + '  ' + mode);
   console.log('数据库：' + DB_PATH);
-  console.log('中继：' + normalizeBaseUrl(env.RELAY_URL));
+  console.log('中继：' + (normalizeBaseUrl(env.RELAY_URL) || '未配置'));
+  void isInstalled(env).then((installed) => {
+    if (!installed) {
+      console.log('尚未安装：浏览器打开 http://' + HOST + ':' + PORT + '/setup 完成初始化');
+    }
+  });
   void probeRelay();
 });
