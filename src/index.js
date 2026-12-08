@@ -52,6 +52,9 @@ import {
   handleAccountPassword,
   handleAccountRelay,
   handleAccountSettings,
+  handleAccountTelegram,
+  handleAccountTelegramTest,
+  handleAccountTelegramWebhook,
   handleBackupCreate,
   handleBackupDelete,
   handleBackupDownload,
@@ -85,11 +88,16 @@ const API_POST = {
   '/api/share': handleShareCreate,
 };
 
-// Webhook 只接受中继转发：Telegram 的 secret_token 已在中继校验过。
-// 没配置 RELAY_KEY 时关闭入口，避免 NAS 裸奔时任何人伪造 Telegram 更新。
+// Webhook 入口允许两种来源：
+// 1) 中继转发（X-Relay-Key 与 NAS 的 RELAY_KEY 相同，secret 已在中继校验过）
+// 2) Telegram 直连 NAS（个人中心注册的 Webhook 指向本站公网地址，校验 secret_token）
+// 两者都没配置时关闭入口，避免任何人伪造 Telegram 更新。
 function webhookAllowed(env, request) {
-  if (!env.RELAY_KEY) return false;
-  return timingSafeEqualString(request.headers.get('X-Relay-Key') || '', env.RELAY_KEY);
+  const relayKey = request.headers.get('X-Relay-Key') || '';
+  if (env.RELAY_KEY && timingSafeEqualString(relayKey, env.RELAY_KEY)) return true;
+  const secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+  if (env.WEBHOOK_SECRET && timingSafeEqualString(secret, env.WEBHOOK_SECRET)) return true;
+  return false;
 }
 
 // 未登录也能看的路径：登录页本身、公开分享、favicon
@@ -181,10 +189,8 @@ export default {
         if (method !== 'POST') return json({ error: '方法不允许' }, 405);
         if (!webhookAllowed(env, request)) {
           console.error(
-            '[webhook] 拒绝（403）：' +
-              (env.RELAY_KEY
-                ? 'X-Relay-Key 与 NAS 的 RELAY_KEY 不一致'
-                : 'NAS 未配置 RELAY_KEY（.env 里必须设置，且与 Worker secret 相同）'),
+            '[webhook] 拒绝（403）：X-Relay-Key 与 RELAY_KEY 不一致，且 X-Telegram-Bot-Api-Secret-Token 与 WEBHOOK_SECRET 不一致' +
+              (env.RELAY_KEY || env.WEBHOOK_SECRET ? '' : '（两者都没配置）'),
           );
           return json({ error: 'forbidden' }, 403);
         }
@@ -219,6 +225,15 @@ export default {
       }
       if (method === 'POST' && pathname === '/api/account/relay') {
         return handleAccountRelay(env, request);
+      }
+      if (method === 'POST' && pathname === '/api/account/telegram') {
+        return handleAccountTelegram(env, request);
+      }
+      if (method === 'POST' && pathname === '/api/account/telegram/test') {
+        return handleAccountTelegramTest(env, request);
+      }
+      if (method === 'POST' && pathname === '/api/account/telegram/webhook') {
+        return handleAccountTelegramWebhook(env, request);
       }
       if (method === 'POST' && pathname === '/api/account/password') {
         return handleAccountPassword(env, request);

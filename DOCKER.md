@@ -32,7 +32,8 @@ NAS 容器持有文件元数据、用户登录会话、SQLite 数据库，**不�
 3. 填写：
    - **Worker 中继地址**（`RELAY_URL`），点「测试连接」确认真的能 ping 通中继；
    - **中继密钥**（`RELAY_KEY`），必须和 Worker 上 `wrangler secret put RELAY_KEY` 的值完全一致，≥ 16 字符；
-   - **管理员密码**（≥ 6 位），可选站点名与「公开只读」。
+   - **管理员密码**（≥ 6 位），可选站点名与「公开只读」；
+   - **可选**：Bot Token、频道 ID、公网地址——填了安装时直接注册 Webhook。
 4. 点「完成安装」：配置写进数据库 `settings` 表，并直接登录首页。`/setup` 从此自动关闭，改动去右上角 **个人中心**（`/account`）。
 
 安装状态记在数据库 `meta` 表（`installed=1`）。没装好之前，除了 `/setup` 和它的两个接口，其它 `/api/*` 与 `/webhook` 都返回 `403`，页面统一 302 到 `/setup`。
@@ -96,16 +97,16 @@ node scripts/hash-password.mjs "你的密码"
 
 > ⚠️ 如果**手写** `PASSWORD_HASH` 进 `.env`：它含 `$`，必须用单引号包住，否则 Docker Compose 会把 `$100000`、`$salt` 当成变量替换，哈希被截断、登录永远失败。用安装页或 `npm run setup` 不需要操心这一点。
 
-### 不存放在 NAS 的凭据
+### Telegram 凭据放哪
 
-| 凭据 | 存放位置 | 说明 |
+| 凭据 | 推荐位置 | 说明 |
 |---|---|---|
-| `BOT_TOKEN` | Cloudflare Worker secrets（`wrangler secret put BOT_TOKEN`） | NAS 容器里**绝对不能出现** |
-| `CHAT_ID` | `wrangler.toml` `[vars]` | 存储频道的 Chat ID，仅 Worker 需要 |
-| `WEBHOOK_SECRET` | Cloudflare Worker secrets（可选） | Telegram setWebhook 的 secret_token |
-| `NAS_URL` | `wrangler.toml` `[vars]` | Worker 转发 Webhook 时用的 NAS 公网地址 |
+| `BOT_TOKEN` | NAS 个人中心（`settings` 表），或 Worker secrets（`wrangler secret put BOT_TOKEN`） | 个人中心填了就以它为准，NAS 随请求用 `X-Bot-Token` 头下发 |
+| `CHAT_ID` | NAS 个人中心，或 `wrangler.toml` `[vars]` | 存储频道 ID，NAS 随请求用 `X-Chat-Id` 头下发 |
+| `WEBHOOK_SECRET` | NAS 个人中心，或 Worker secrets（可选） | 直连模式下 Telegram 的 secret_token，可点按钮自动注册 |
+| `NAS_URL` | `wrangler.toml` `[vars]` | **仅中继模式**需要：Worker 转发 Webhook 时用的 NAS 公网地址 |
 
-**记忆口诀**：NAS 侧只有中继地址/密钥和它自己的登录配置；Telegram 凭据只存在 Worker 侧。
+**怎么选**：NAS 有 https 公网地址就填进个人中心「公网地址」→ 点「注册 Webhook」走直连，`NAS_URL` 不用配；没有 https 才用中继模式。凭据只放 Worker secret 也仍然可用，个人中心留空即可。
 
 ---
 
@@ -322,7 +323,7 @@ git clone https://github.com/你的用户名/file-go.git
 cd file-go
 
 # ② 部署 Worker 中继（在另一个目录）
-#    - 设置 BOT_TOKEN, CHAT_ID, RELAY_KEY（wrangler secret）
+#    - 至少设置 RELAY_KEY（wrangler secret）；BOT_TOKEN/CHAT_ID 可留空
 #    - npx wrangler deploy，记下 Worker 地址
 
 # ③ 启动 NAS 容器（不需要 .env）
@@ -336,10 +337,9 @@ docker compose up -d
 curl http://127.0.0.1:8089/healthz
 # 应返回 ok
 
-# ⑥ 回填 Worker 的 NAS_URL
-#    编辑 wrangler.toml: NAS_URL = "https://file.example.com"
-#    npx wrangler deploy
-#    Bot 文件入库从此生效
+# ⑥ 接通 Bot：个人中心「Telegram 机器人」填 Token / 频道 ID，点「测试连接」
+#    - 有 https 公网地址：填「公网地址」后点「注册 Webhook」（直连，无需改 Worker）
+#    - 没有 https：回填 wrangler.toml 的 NAS_URL 后重新 deploy，走中继转发
 
 # ⑦ 可选：个人中心开启自动备份
 ```

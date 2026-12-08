@@ -4,7 +4,8 @@
 import { json } from '../utils.js';
 import { isValidRelayUrl, normalizeBaseUrl } from '../config.js';
 import { issueSession, isSecureRequest, sessionCookie } from '../auth.js';
-import { isInstalled, makeCredentials, markInstalled, saveSettings } from '../settings.js';
+import { isInstalled, makeCredentials, markInstalled, saveSettings, webhookUrlFor } from '../settings.js';
+import { setBotWebhook } from '../relay-client.js';
 import { renderSetup } from '../page/setup.js';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -82,16 +83,23 @@ export async function handleSetupSubmit(env, request) {
   const relayUrl = normalizeBaseUrl(body && body.relayUrl);
   const relayKey = String((body && body.relayKey) || '').trim();
   const password = String((body && body.password) || '');
+  const botToken = String((body && body.botToken) || '').trim();
+  const chatId = String((body && body.chatId) || '').trim();
+  const publicUrl = normalizeBaseUrl(body && body.publicUrl);
 
   if (!isValidRelayUrl(relayUrl)) return json({ ok: false, errors: ['请填写合法的中继地址'] }, 400, NO_STORE);
   if (relayKey.length < 16) return json({ ok: false, errors: ['中继密钥至少 16 个字符'] }, 400, NO_STORE);
   if (password.length < 6) return json({ ok: false, errors: ['管理员密码至少 6 位'] }, 400, NO_STORE);
+  if (publicUrl && !isValidRelayUrl(publicUrl)) return json({ ok: false, errors: ['公网地址不是合法的 http(s) 地址'] }, 400, NO_STORE);
 
   const saved = await saveSettings(env, {
     RELAY_URL: relayUrl,
     RELAY_KEY: relayKey,
     SITE_NAME: String((body && body.siteName) || '').trim().slice(0, 40) || 'File-Go!',
     PUBLIC_READ: body && body.publicRead ? '1' : '0',
+    ...(botToken ? { BOT_TOKEN: botToken } : {}),
+    ...(chatId ? { CHAT_ID: chatId } : {}),
+    ...(publicUrl ? { PUBLIC_URL: publicUrl } : {}),
   });
   if (!saved.ok) return json(saved, 400, NO_STORE);
 
@@ -99,8 +107,21 @@ export async function handleSetupSubmit(env, request) {
   await saveSettings(env, creds);
   await markInstalled(env);
 
+  // 只有直连模式（填了 https 公网地址）才顺手注册 Webhook：
+  // 中继模式要等 Worker 的 NAS_URL 配好，提前注册只会让 Telegram 反复重投失败。
+  let webhook = null;
+  const hookUrl = webhookUrlFor(env);
+  if (botToken && env.PUBLIC_URL && /^https:\/\//i.test(hookUrl)) {
+    try {
+      await setBotWebhook(env, hookUrl, env.WEBHOOK_SECRET);
+      webhook = { ok: true, url: hookUrl };
+    } catch (err) {
+      webhook = { ok: false, url: hookUrl, error: err.message || '注册 Webhook 失败' };
+    }
+  }
+
   // 安装完直接给一个会话，省一次登录
   const token = await issueSession(env);
   const cookie = sessionCookie(env, token, isSecureRequest(request));
-  return json({ ok: true }, 200, { ...NO_STORE, 'Set-Cookie': cookie });
+  return json({ ok: true, webhook }, 200, { ...NO_STORE, 'Set-Cookie': cookie });
 }

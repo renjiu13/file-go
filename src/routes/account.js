@@ -10,9 +10,16 @@ import {
   sessionCookie,
   verifyPassword,
 } from '../auth.js';
-import { publicConfig, saveSettings } from '../settings.js';
+import { publicConfig, saveSettings, webhookUrlFor } from '../settings.js';
 import { createBackup, downloadBackup, getBackup, listBackups, stageRestore } from '../backup.js';
-import { deleteMessages } from '../relay-client.js';
+import {
+  botChat,
+  botMe,
+  botWebhookInfo,
+  deleteBotWebhook,
+  deleteMessages,
+  setBotWebhook,
+} from '../relay-client.js';
 import { renderAccount } from '../page/account.js';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -105,6 +112,126 @@ export async function handleAccountRelay(env, request) {
   if (relayKey) patch.RELAY_KEY = relayKey;
   const saved = await saveSettings(env, patch);
   return json({ ok: saved.ok, errors: saved.errors, latency: probe.latency }, saved.ok ? 200 : 400, NO_STORE);
+}
+
+// ---- Telegram 机器人：保存配置、测试连接、注册 Webhook ----
+
+async function readJsonBody(request) {
+  try {
+    return (await request.json()) || {};
+  } catch {
+    return null;
+  }
+}
+
+function botEnvFor(env, body) {
+  const token = String((body && body.botToken) || '').trim();
+  const chatId = String((body && body.chatId) || '').trim();
+  return Object.assign({}, env, {
+    BOT_TOKEN: token || env.BOT_TOKEN,
+    CHAT_ID: chatId || env.CHAT_ID,
+  });
+}
+
+export async function handleAccountTelegram(env, request) {
+  const body = await readJsonBody(request);
+  if (!body) return json({ ok: false, error: '请求格式错误' }, 400, NO_STORE);
+
+  const patch = {};
+  const token = String(body.botToken || '').trim();
+  if (token) patch.BOT_TOKEN = token;
+  if (body.clearBotToken === true) patch.BOT_TOKEN = '';
+  if ('chatId' in body) patch.CHAT_ID = String(body.chatId || '').trim();
+  if ('publicUrl' in body) patch.PUBLIC_URL = String(body.publicUrl || '').trim();
+  if ('allowedUsers' in body) patch.TELEGRAM_ALLOWED_USERS = String(body.allowedUsers || '');
+  const secret = String(body.webhookSecret || '').trim();
+  if (secret) patch.WEBHOOK_SECRET = secret;
+  if (body.clearWebhookSecret === true) patch.WEBHOOK_SECRET = '';
+
+  if (!Object.keys(patch).length) return json({ ok: false, error: '没有可保存的项' }, 400, NO_STORE);
+  const saved = await saveSettings(env, patch);
+  if (!saved.ok) return json({ ok: false, errors: saved.errors }, 400, NO_STORE);
+  return json({ ok: true, config: publicConfig(env) }, 200, NO_STORE);
+}
+
+export async function handleAccountTelegramTest(env, request) {
+  const body = (await readJsonBody(request)) || {};
+  const probe = botEnvFor(env, body);
+  if (!probe.BOT_TOKEN) return json({ ok: false, error: '请先填写 Bot Token' }, 400, NO_STORE);
+  if (!env.RELAY_URL || !env.RELAY_KEY) {
+    return json({ ok: false, error: '请先在中继卡片里保存中继地址和密钥' }, 400, NO_STORE);
+  }
+  try {
+    const bot = await botMe(probe);
+    let chat = null;
+    if (probe.CHAT_ID) {
+      try {
+        chat = await botChat(probe, probe.CHAT_ID);
+      } catch (err) {
+        return json(
+          { ok: false, error: 'Bot 可用，但读不到存储频道（' + err.message + '）：请把 Bot 加入频道并设为管理员' },
+          400,
+          NO_STORE,
+        );
+      }
+    }
+    return json({ ok: true, bot, chat }, 200, NO_STORE);
+  } catch (err) {
+    return json({ ok: false, error: err.message || '测试连接失败' }, 400, NO_STORE);
+  }
+}
+
+export async function handleAccountTelegramWebhook(env, request) {
+  const body = (await readJsonBody(request)) || {};
+  const action = String(body.action || 'register');
+  if (!env.RELAY_URL || !env.RELAY_KEY) {
+    return json({ ok: false, error: '请先保存中继地址和密钥' }, 400, NO_STORE);
+  }
+
+  const secret = String(body.secret || '').trim();
+
+  // 注册时把页面上刚填、还没点“保存”的项一并落库：
+  // 否则 Telegram 用新 secret 推送、NAS 却还拿着旧值，Webhook 会一路 403。
+  if (action === 'register') {
+    const patch = {};
+    const token = String(body.botToken || '').trim();
+    if (token) patch.BOT_TOKEN = token;
+    if ('chatId' in body) patch.CHAT_ID = String(body.chatId || '').trim();
+    if ('publicUrl' in body) patch.PUBLIC_URL = String(body.publicUrl || '').trim();
+    if (secret) patch.WEBHOOK_SECRET = secret;
+    if (Object.keys(patch).length) {
+      const saved = await saveSettings(env, patch);
+      if (!saved.ok) return json({ ok: false, errors: saved.errors }, 400, NO_STORE);
+    }
+  }
+
+  const probe = botEnvFor(env, body);
+  if (!probe.BOT_TOKEN) return json({ ok: false, error: '请先保存 Bot Token' }, 400, NO_STORE);
+
+  try {
+    if (action === 'status') {
+      return json({ ok: true, webhook: await botWebhookInfo(probe) }, 200, NO_STORE);
+    }
+    if (action === 'delete') {
+      await deleteBotWebhook(probe);
+      return json({ ok: true, deleted: true }, 200, NO_STORE);
+    }
+
+    // 默认：注册。优先用本站公网地址（Telegram 直连 NAS），否则用中继地址 + NAS_URL 转发
+    const url = String(body.url || '').trim() || webhookUrlFor(env);
+    if (!/^https:\/\//i.test(url)) {
+      return json({ ok: false, error: 'Webhook 地址必须是 https：请填写本站公网地址，或给中继配 HTTPS 域名' }, 400, NO_STORE);
+    }
+    const finalSecret = secret || env.WEBHOOK_SECRET || '';
+    await setBotWebhook(probe, url, finalSecret);
+    return json(
+      { ok: true, url, hasSecret: !!finalSecret, mode: env.PUBLIC_URL ? 'direct' : 'relay' },
+      200,
+      NO_STORE,
+    );
+  } catch (err) {
+    return json({ ok: false, error: err.message || 'Webhook 操作失败' }, 400, NO_STORE);
+  }
 }
 
 export async function handleAccountPassword(env, request) {

@@ -9,7 +9,66 @@ function base(env) {
 }
 
 function keyHeaders(env, extra) {
-  return Object.assign({ 'X-Relay-Key': String(env.RELAY_KEY || '') }, extra || {});
+  const headers = { 'X-Relay-Key': String(env.RELAY_KEY || '') };
+  // Bot Token / Chat ID 存在 NAS 的 settings 表里，随请求交给中继
+  if (env.BOT_TOKEN) headers['X-Bot-Token'] = String(env.BOT_TOKEN);
+  if (env.CHAT_ID) headers['X-Chat-Id'] = String(env.CHAT_ID);
+  return Object.assign(headers, extra || {});
+}
+
+// 调中继的 JSON 接口；失败时抛出带 status 的 Error
+async function relayJson(env, path, opts = {}) {
+  const init = { method: opts.method || 'GET', headers: keyHeaders(env, opts.headers) };
+  if (opts.body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(opts.body);
+  }
+  if (opts.timeoutMs) init.signal = AbortSignal.timeout(opts.timeoutMs);
+  let res;
+  try {
+    res = await fetch(base(env) + path, init);
+  } catch (err) {
+    const cause = err && (err.cause && (err.cause.code || err.cause.message));
+    throw new Error('无法连接中继（' + (cause || err.message) + '）');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    const err = new Error((data && data.error) || ('中继请求失败: ' + res.status));
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function botMe(env) {
+  const data = await relayJson(env, '/relay/bot/me', { timeoutMs: 10000 });
+  return data.bot;
+}
+
+export async function botChat(env, chatId) {
+  const data = await relayJson(env, '/relay/bot/chat', {
+    method: 'POST',
+    body: { chatId: chatId == null ? undefined : String(chatId) },
+    timeoutMs: 10000,
+  });
+  return data.chat;
+}
+
+export async function setBotWebhook(env, url, secret) {
+  return relayJson(env, '/relay/bot/webhook', {
+    method: 'POST',
+    body: { url, secret: secret || undefined },
+    timeoutMs: 15000,
+  });
+}
+
+export async function deleteBotWebhook(env) {
+  return relayJson(env, '/relay/bot/webhook', { method: 'POST', body: { delete: true }, timeoutMs: 15000 });
+}
+
+export async function botWebhookInfo(env) {
+  const data = await relayJson(env, '/relay/bot/webhook', { timeoutMs: 10000 });
+  return data.webhook;
 }
 
 // Node 的 fetch 用流式请求体时必须声明 duplex；Workers 会忽略

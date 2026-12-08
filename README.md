@@ -8,13 +8,13 @@
 
 需要：一个 Telegram Bot、一个私有频道，以及能访问 Cloudflare 的 NAS（Node ≥ 22.13 或 Docker）。
 
-1. **部署 Worker 中继**：按下方「① Worker 中继」创建 Bot/频道，先设好 `BOT_TOKEN`、`CHAT_ID`，再把 `RELAY_KEY` 设成一串随机值（例如 `openssl rand -hex 32`），`npx wrangler deploy` 后记下 Worker 地址。
+1. **部署 Worker 中继**：按下方「① Worker 中继」创建 Bot/频道，把 `RELAY_KEY` 设成一串随机值（例如 `openssl rand -hex 32`），`npx wrangler deploy` 后记下 Worker 地址。`BOT_TOKEN`、`CHAT_ID` 可以先不配——装好后在个人中心填，NAS 会随中继请求把它们带给 Worker。
 2. **启动 NAS**：`npm start`，或 `docker compose up -d`（默认拉取 GHCR 预构建镜像，详见 `DOCKER.md`）。
 
    无法直连 GHCR 的 NAS：到 **Releases** 下载 `file-go-latest-amd64.tar.gz`（或 `-arm64`），`docker load -i` 导入后同样 `docker compose up -d`。
-3. **打开安装页**：浏览器访问 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`），会自动跳到 `/setup`。填 Worker 地址、刚才的 `RELAY_KEY`、管理员密码和站点名，点「完成安装」。**配置写进数据库**（`settings` 表），不需要先准备 `.env`。
-4. **回填 NAS_URL**：把 NAS 的公网地址填进 `wrangler.toml` 的 `NAS_URL`，再执行一次 `npx wrangler deploy`，Bot 文件入库才会通。
-5. 之后所有配置都在网页右上角的 **个人中心**（`/account`）里改：站点名、公开只读、中继地址/密钥、管理员密码、数据库备份。
+3. **打开安装页**：浏览器访问 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`），会自动跳到 `/setup`。填 Worker 地址、刚才的 `RELAY_KEY`、管理员密码和站点名（可选填 Bot Token / 频道 ID），点「完成安装」。**配置写进数据库**（`settings` 表），不需要先准备 `.env`。
+4. **接通 Bot 入口**：到个人中心「Telegram 机器人」卡片补全 Bot Token、频道 ID，点「测试连接」验证。公网地址是 **https** 时直接点「注册 Webhook」——Telegram 直连 NAS，不用再改 Worker；否则（http 或没有公网域名）把 NAS 公网地址填进 `wrangler.toml` 的 `NAS_URL`，再 `npx wrangler deploy` 一次，由 Worker 转发 Webhook。
+5. 之后所有配置都在网页右上角的 **个人中心**（`/account`）里改：站点名、公开只读、中继地址/密钥、**Telegram 机器人**、管理员密码、数据库备份。
 
 端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。习惯命令行的话，`npm run setup` 仍可用（生成 `.env`），但不再是启动的必需品：数据库里的配置优先级更高。
 
@@ -25,7 +25,7 @@
 - **逐片进度条**：上传面板按分片画格子（大文件自动折叠到 120 格），完成 / 上传中 / 失败各有颜色，同时显示“N/M 片 · 已传字节 / 总大小 · 实时速度”。
 - **下载分段 + 逐片校验**：按 manifest 逐片拉取、校验大小与 SHA-256，通过 File System Access API 流式写盘，整文件不进浏览器内存。
 - **Range 直链**：`/file/:id` 支持 `bytes=a-b`、`bytes=a-`、`bytes=-n`，视频可直接拖动进度条。
-- **Worker 中继**：NAS 用 `RELAY_URL` + `RELAY_KEY` 把上传、下载、删消息、发消息全部交给 Worker；`BOT_TOKEN` 只存在 Worker 的 secret 里，NAS 没有任何 Telegram 凭据。
+- **Worker 中继**：NAS 用 `RELAY_URL` + `RELAY_KEY` 把上传、下载、删消息、发消息全部交给 Worker；`BOT_TOKEN` 默认只存在 Worker 的 secret 里，也可以填在个人中心，由 NAS 随每次中继请求用 `X-Bot-Token` 头带给 Worker（不配 secret 也能用）。
 - **整段流式下载**：NAS 直连可达，不再有子请求预算；一次响应可把全文件从 Worker 逐片拉通转发，`206` 只用于 Range 与分片缺失截断。
 - **元数据零 Telegram 开销**：新建/重命名/移动/复制/删除/恢复只改 SQLite；复制文件只新增 `file_parts` 引用，不重传 Telegram。
 - **Bot 直接入库**：Webhook 收到的文件已在 Telegram 上，直接建节点，不下载不重传（受 `getFile` 限制，Bot 入口 20 MB 上限）。
@@ -48,10 +48,11 @@
 | 文件元数据、目录、回收站、分享令牌 | NAS 的 SQLite | 权威状态只有一份，Worker 可随时替换或扩容而不丢数据 |
 | 登录口令哈希、会话签名密钥 | 仅 NAS | 用户身份是 NAS 自己的事，Worker 不需要知道谁在使用 |
 | 中继共享 token（`RELAY_KEY`） | 两边 | 只证明“这个请求来自我的 NAS / 我的 Worker”，不承载用户权限 |
+| Bot Token / 频道 ID | Worker secret（默认）或 NAS 个人中心 | 个人中心填了就以它为准，随请求头下发，改完即时生效 |
 
 **设计原则**
 
-- **最小权限**：每方只拿到完成职责所必需的凭据——Worker 不知道用户是谁，NAS 也不知道 Telegram 凭据。
+- **最小权限**：每方只拿到完成职责所必需的凭据——Worker 不知道用户是谁；Telegram 凭据默认只放 Worker，也可以由 NAS 在个人中心保存后按请求下发（`X-Bot-Token`），两种都支持。
 - **Worker 无权威状态**：它只做透传，不保存文件信息。`file_path` 缓存（45 分钟，内存 + Cache API）是纯性能优化，丢了只多一次 `getFile`，不影响正确性，因此中继可以放心替换。
 - **分片与校验放在浏览器和 NAS**：Worker 不计算也不理解哈希，CPU 与内存压力很小。
 
@@ -65,7 +66,7 @@
 ## 🛠️ 技术栈
 
 - **运行时**：NAS 上的 Node ≥ 22.13（`node:sqlite`），直接跑或 Docker 都可以
-- **中继**：Cloudflare Worker（无状态、无 D1、无 Cron），持有 `BOT_TOKEN`，唯一能访问 Telegram 的一端
+- **中继**：Cloudflare Worker（无状态、无 D1、无 Cron），唯一能访问 Telegram 的一端；`BOT_TOKEN` 可放 Worker secret，也可由个人中心下发
 - **数据库**：本地 SQLite 文件（`node:sqlite`，D1 兼容驱动在 `src/db/driver.js`）
 - **存储**：Telegram 私有频道（Bot API，经 Worker 转发）
 - **前端**：原生 HTML + CSS + Vanilla JavaScript，无构建步骤
@@ -132,7 +133,7 @@ test/                 断言脚本，node 直接跑，不依赖测试框架
   run.mjs             自动发现并逐个运行 *.test.mjs
   helpers/            node:sqlite 驱动、假 Telegram/中继、断言计数
   fixtures/           命名规则共享向量
-  *.test.mjs          共 927 条断言
+  *.test.mjs          共 991 条断言
 scripts/
   setup.mjs           可选的命令行配置向导（生成 .env；网页 `/setup` 是推荐方式）
   dev-harness.mjs     假 Telegram + 内存库：NAS 8791、中继 8792
@@ -232,21 +233,24 @@ curl -u <WEBDAV_USER>:<WEBDAV_PASS> https://<域名>/dav/docs/note.txt
 2. 设置 Worker secret（密钥只存这里，不进 `wrangler.toml`）：
 
 ```bash
-npx wrangler secret put BOT_TOKEN
-npx wrangler secret put RELAY_KEY        # 生成一串随机值，如 openssl rand -hex 32
-npx wrangler secret put WEBHOOK_SECRET   # 可选：setWebhook 的 secret_token
+npx wrangler secret put RELAY_KEY        # 必填：生成一串随机值，如 openssl rand -hex 32
+npx wrangler secret put BOT_TOKEN        # 可选：留空则改在 NAS 的个人中心填
+npx wrangler secret put WEBHOOK_SECRET   # 可选：直连模式也在个人中心填并自动注册
 ```
 
 `RELAY_KEY` 生成后自己存好（密码管理器 / NAS 的 `.env`）：`wrangler secret` **不能读回**，丢了只能重设，并同步改 NAS。轮换时两边一起换，否则 NAS 的请求和 Worker 的 Webhook 转发都会 401。
 
-3. 编辑 `wrangler.toml`：`[vars]` 里填 `CHAT_ID`，`NAS_URL` 先留空（NAS 起来后再填），然后 `npx wrangler deploy`，记下 Worker 域名。
-4. 把 Webhook 绑到 **Worker 域名**（不是 NAS）：
+3. 编辑 `wrangler.toml`：`[vars]` 里填 `CHAT_ID`（如果不在个人中心填），`NAS_URL` 先留空（选直连模式就一直留空），然后 `npx wrangler deploy`，记下 Worker 域名。
+4. Webhook 有两种绑定方式，装好后在个人中心点按钮即可：
+
+   - **直连（推荐，需要 https 公网地址）**：个人中心填「公网地址」与「Webhook 密钥」，点「注册 Webhook」，Telegram 直接打 NAS，`NAS_URL` 不用管；
+   - **中继（没有 https 时用）**：setWebhook 指向 **Worker 域名**，Worker 再转发到 `NAS_URL/webhook`（附加 `X-Relay-Key`）。手工注册：
 
 ```text
 https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=https://<worker 域名>/webhook&secret_token=<WEBHOOK_SECRET>
 ```
 
-消息流：Telegram → Worker `/webhook`（校验 secret）→ 转发 `NAS_URL/webhook`（附加 `X-Relay-Key`）。Worker 同时提供 `/relay/upload`、`/relay/file/:fileId`、`/relay/delete`、`/relay/text`、`/relay/ping`，全部要求 `X-Relay-Key` 且与 `RELAY_KEY` 一致。
+消息流：Telegram → `/webhook`（校验 `secret_token` 或 `X-Relay-Key`）→ NAS；中继模式下由 Worker 转发到 `NAS_URL/webhook`。Worker 同时提供 `/relay/upload`、`/relay/file/:fileId`、`/relay/delete`、`/relay/text`、`/relay/ping`，以及给个人中心用的 `/relay/bot/me`、`/relay/bot/chat`、`/relay/bot/webhook`，全部要求 `X-Relay-Key` 且与 `RELAY_KEY` 一致；Bot 管理类接口会优先使用请求头里的 `X-Bot-Token` / `X-Chat-Id`。
 
 ### ② NAS 控制面
 
@@ -257,17 +261,18 @@ npm start                          # 直接跑（Node ≥ 22.13；默认只听 1
 docker compose up -d --build       # 或容器，数据在 ./data 卷；宿主机 8089 → 容器 8080（默认拉取远端镜像，去掉 --build）
 ```
 
-2. 浏览器打开站点，会自动跳到 **`/setup` 安装页**，填三项后点「完成安装」：
+2. 浏览器打开站点，会自动跳到 **`/setup` 安装页**，填好必填项（Bot 三项可选）后点「完成安装」：
 
 - **Worker 中继地址**：上面记下的 `https://<worker 域名>`（页面上的「测试连接」会真的去 ping 中继）；
 - **中继密钥**：与 `wrangler secret` 里的 `RELAY_KEY` **完全一致**，至少 16 个字符；
-- **管理员密码**（≥ 6 位）与可选站点名、公开只读开关。
+- **管理员密码**（≥ 6 位）与可选站点名、公开只读开关；
+- **可选**：Bot Token、频道 ID、公网地址——填了安装时就会顺带注册 Webhook（公网地址是 https 时走直连）。
 
 提交后配置写进数据库 `settings` 表，并直接登录首页。此后 `/setup` 自动关闭，改动都去 **个人中心**。
 
 > 仍然可以用 `.env`（`npm run setup` 或手写）做首次配置：`RELAY_URL` + `RELAY_KEY` 同时存在时会被视为“已安装”，首次启动自动写进数据库。数据库里的值优先，想临时改端口/路径这类进程级变量时才需要 `.env`。
 
-NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
+NAS 上的 Telegram 凭据有两种放法：**推荐**在个人中心填（存进 `settings` 表，NAS 每次请求用 `X-Bot-Token` / `X-Chat-Id` 带给 Worker）；也可以继续只放 Worker secret，NAS 保持无凭据。两种都行，个人中心填了就以它为准。
 
 启动时的配置自检现在只**告警**（首次安装必须能进安装页）：
 
@@ -285,7 +290,7 @@ NAS 上**没有** `BOT_TOKEN` / `CHAT_ID`，Telegram 凭据不上 NAS。
 | Cloudflare Tunnel | `https://file.example.com` | 服务类型选 **HTTP**，地址填 `http://localhost:8089`（compose；`npm start` 默认 8080）。选 HTTPS 且源站是明文 HTTP 会 **502** |
 | Nginx / Caddy 反代 | `https://file.example.com` | 透传 `Host` 与 `X-Forwarded-Proto`（登录 Cookie 的 `Secure` 靠它判断） |
 
-4. 把这个公网地址填回 `wrangler.toml` 的 `NAS_URL`，`npx wrangler deploy` 再部署一次——Bot 入口的 Webhook 转发就通了（`NAS_URL` 必须是 Worker 能访问的地址，末尾带不带 `/` 都行）。
+4. （中继模式才需要）把这个公网地址填回 `wrangler.toml` 的 `NAS_URL`，`npx wrangler deploy` 再部署一次——Worker 转发的 Webhook 才能到 NAS（`NAS_URL` 必须是 Worker 能访问的地址，末尾带不带 `/` 都行）。公网地址是 https 的话，更简单：在个人中心把它填进「公网地址」，点「注册 Webhook」走直连模式，Worker 不用再部署。
 
 5. 健康检查：
 

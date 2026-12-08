@@ -3,9 +3,14 @@
 // 上传/下载一次只处理一个分片，天然落在 Worker 的子请求预算内。
 import {
   deleteChannelMessage,
+  deleteWebhook,
   fileDownloadUrl,
+  getChat,
+  getMe,
+  getWebhookInfo,
   multipartLength,
   sendText,
+  setWebhook,
   uploadPartToChannel,
 } from './telegram.js';
 import { getCachedFilePath, invalidateCachedFilePath } from './path-cache.js';
@@ -28,11 +33,76 @@ function authOk(env, request) {
   return request.headers.get('X-Relay-Key') === env.RELAY_KEY;
 }
 
+// Bot Token / Chat ID 优先用 NAS 随请求带来的值，其次才是 Worker 自己的 secret/var。
+// 这样个人中心填完就能用，不需要再动 wrangler；Worker 上的旧配置继续有效。
+function botEnv(env, request) {
+  const token = request.headers.get('X-Bot-Token');
+  const chatId = request.headers.get('X-Chat-Id');
+  if (!token && !chatId) return env;
+  return Object.assign({}, env, {
+    BOT_TOKEN: token || env.BOT_TOKEN,
+    CHAT_ID: chatId || env.CHAT_ID,
+  });
+}
+
 async function readJson(request) {
   try {
     return await request.json();
   } catch {
     return null;
+  }
+}
+
+// Telegram 管理接口：给个人中心做“测试连接 / 注册 Webhook / 查状态”。
+function tgError(err) {
+  const status = err.telegramStatus;
+  if (status === 401 || status === 404) {
+    return json({ error: 'Bot Token 无效或已失效：' + (err.message || '') }, 400);
+  }
+  return json({ error: err.message || 'Telegram 调用失败' }, 502);
+}
+
+async function handleBotMe(env) {
+  try {
+    return json({ ok: true, bot: await getMe(env) });
+  } catch (err) {
+    return tgError(err);
+  }
+}
+
+async function handleBotChat(env, request) {
+  const body = await readJson(request);
+  const chatId = body && body.chatId ? String(body.chatId) : String(env.CHAT_ID || '');
+  if (!chatId) return json({ error: '缺少 chatId' }, 400);
+  try {
+    return json({ ok: true, chat: await getChat(env, chatId) });
+  } catch (err) {
+    return tgError(err);
+  }
+}
+
+async function handleBotWebhook(env, request) {
+  const body = (await readJson(request)) || {};
+  try {
+    if (body.delete === true) {
+      await deleteWebhook(env);
+      return json({ ok: true, deleted: true });
+    }
+    const url = String(body.url || '').trim();
+    if (!url) return json({ error: '缺少 url' }, 400);
+    if (!/^https:\/\//i.test(url)) return json({ error: 'Telegram Webhook 必须是 https 地址' }, 400);
+    await setWebhook(env, { url, secret: body.secret, dropPending: body.dropPending !== false });
+    return json({ ok: true, url, hasSecret: !!body.secret });
+  } catch (err) {
+    return tgError(err);
+  }
+}
+
+async function handleBotWebhookInfo(env) {
+  try {
+    return json({ ok: true, webhook: await getWebhookInfo(env) });
+  } catch (err) {
+    return tgError(err);
   }
 }
 
@@ -128,11 +198,14 @@ async function handleWebhook(env, request) {
 
   const body = await request.text();
   try {
-    const res = await fetch(nas + '/webhook', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Relay-Key': String(env.RELAY_KEY || '') },
-      body,
-    });
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Relay-Key': String(env.RELAY_KEY || ''),
+    };
+    // 直连 NAS 模式下 Telegram 的 secret 头也要带过去，NAS 自己再校验一次
+    const secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token');
+    if (secret) headers['X-Telegram-Bot-Api-Secret-Token'] = secret;
+    const res = await fetch(nas + '/webhook', { method: 'POST', headers, body });
     if (!res.ok) console.error('转发到 NAS 失败: HTTP ' + res.status + ' ' + nas);
     return new Response(res.body, {
       status: res.status,
@@ -166,15 +239,23 @@ export default {
 
       if (!authOk(env, request)) return json({ error: 'unauthorized' }, 401);
 
+      const tg = botEnv(env, request);
+
       if (method === 'GET' && pathname === '/relay/ping') return json({ ok: true });
+
+      // Bot 管理：测试连接、注册/查询/解除 Webhook、解析 Chat
+      if (method === 'GET' && pathname === '/relay/bot/me') return handleBotMe(tg);
+      if (method === 'GET' && pathname === '/relay/bot/webhook') return handleBotWebhookInfo(tg);
+      if (method === 'POST' && pathname === '/relay/bot/webhook') return handleBotWebhook(tg, request);
+      if (method === 'POST' && pathname === '/relay/bot/chat') return handleBotChat(tg, request);
 
       const m = pathname.match(RE_FILE);
       if (m && (method === 'GET' || method === 'HEAD')) {
-        return handleDownload(env, request, decodeURIComponent(m[1]));
+        return handleDownload(tg, request, decodeURIComponent(m[1]));
       }
-      if (method === 'POST' && pathname === '/relay/upload') return handleUpload(env, request, url);
-      if (method === 'POST' && pathname === '/relay/delete') return handleDelete(env, request);
-      if (method === 'POST' && pathname === '/relay/text') return handleText(env, request);
+      if (method === 'POST' && pathname === '/relay/upload') return handleUpload(tg, request, url);
+      if (method === 'POST' && pathname === '/relay/delete') return handleDelete(tg, request);
+      if (method === 'POST' && pathname === '/relay/text') return handleText(tg, request);
 
       return json({ error: '接口不存在' }, 404);
     } catch (err) {

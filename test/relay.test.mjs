@@ -141,4 +141,70 @@ const keyed = (extra) => Object.assign({ 'X-Relay-Key': KEY }, extra || {});
   globalThis.fetch = realFetch;
 }
 
+// ---- Bot 管理：测试连接 / 注册 Webhook / 查状态 / 解除 ----
+{
+  const env = envFor();
+  const me = await call(env, '/relay/bot/me', { headers: keyed() });
+  t.eq(me.status, 200, 'bot me ok');
+  const meJson = await me.json();
+  t.eq(meJson.bot.username, 'filego_test_bot', 'bot username');
+
+  const chat = await call(env, '/relay/bot/chat', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: '{"chatId":"-100123"}',
+  });
+  t.eq(chat.status, 200, 'bot chat ok');
+  t.eq((await chat.json()).chat.title, '存储频道', 'chat title resolved');
+
+  const noChat = await call(env, '/relay/bot/chat', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: '{}',
+  });
+  t.eq(noChat.status, 200, 'chat falls back to env CHAT_ID');
+
+  const noChatEnv = await call(envFor({ CHAT_ID: '' }), '/relay/bot/chat', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: '{}',
+  });
+  t.eq(noChatEnv.status, 400, 'missing chatId rejected');
+
+  const reg = await call(env, '/relay/bot/webhook', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ url: 'https://nas.test/webhook', secret: 'wh-secret' }),
+  });
+  t.eq(reg.status, 200, 'webhook registered');
+  t.eq(tg.state.webhook.url, 'https://nas.test/webhook', 'webhook url stored');
+  t.eq(tg.state.webhook.secret, 'wh-secret', 'webhook secret stored');
+  t.ok(tg.state.webhook.allowedUpdates.includes('channel_post'), 'allowed updates include channel_post');
+
+  const info = await call(env, '/relay/bot/webhook', { headers: keyed() });
+  const infoJson = await info.json();
+  t.eq(infoJson.webhook.url, 'https://nas.test/webhook', 'webhook info url');
+
+  const insecure = await call(env, '/relay/bot/webhook', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ url: 'http://nas.test/webhook' }),
+  });
+  t.eq(insecure.status, 400, 'http webhook url rejected');
+
+  const del = await call(env, '/relay/bot/webhook', {
+    method: 'POST', headers: keyed({ 'Content-Type': 'application/json' }), body: '{"delete":true}',
+  });
+  t.eq(del.status, 200, 'webhook deleted');
+  t.eq(tg.state.webhook.url, '', 'webhook cleared');
+
+  // NAS 随请求带来的 Token/Chat 优先于 Worker env
+  const override = await call(env, '/relay/text', {
+    method: 'POST',
+    headers: keyed({ 'Content-Type': 'application/json', 'X-Chat-Id': '999888' }),
+    body: JSON.stringify({ text: '带覆盖 chat' }),
+  });
+  t.eq(override.status, 200, 'text with chat override ok');
+  t.eq(tg.state.lastChatId, '999888', 'chat id override wins');
+
+  // Token 无效：Telegram 401 映射成 400 并给出可读提示
+  const bad = envFor({ BOT_TOKEN: 'bad' });
+  tg.failNext('getMe', 401, { description: 'Unauthorized' });
+  const badRes = await call(bad, '/relay/bot/me', { headers: keyed() });
+  t.eq(badRes.status, 400, 'invalid token → 400');
+  t.ok((await badRes.json()).error.includes('Bot Token'), 'invalid token message');
+}
+
 t.done();

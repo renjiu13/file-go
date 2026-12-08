@@ -42,6 +42,58 @@ export function fileDownloadUrl(env, filePath) {
   return `${TG_API}/file/bot${env.BOT_TOKEN}/${filePath}`;
 }
 
+// ---- Bot 管理与自检（个人中心用） ----
+
+export async function getMe(env) {
+  const r = await tgCall(env, 'getMe', {});
+  return {
+    id: r.id,
+    username: r.username || '',
+    firstName: r.first_name || '',
+    isBot: !!r.is_bot,
+  };
+}
+
+export async function getChat(env, chatId) {
+  const r = await tgCall(env, 'getChat', { chat_id: chatId });
+  return {
+    id: r.id,
+    type: r.type,
+    title: r.title || '',
+    username: r.username || '',
+    firstName: r.first_name || '',
+  };
+}
+
+export async function setWebhook(env, opts = {}) {
+  const url = String(opts.url || '').trim();
+  if (!/^https:\/\//i.test(url)) throw new Error('Telegram Webhook 必须是 https 地址');
+  const payload = {
+    url,
+    allowed_updates: ['message', 'channel_post', 'edited_message'],
+    drop_pending_updates: opts.dropPending !== false,
+  };
+  if (opts.secret) payload.secret_token = String(opts.secret);
+  await tgCall(env, 'setWebhook', payload);
+  return url;
+}
+
+export async function deleteWebhook(env) {
+  await tgCall(env, 'deleteWebhook', { drop_pending_updates: false });
+  return true;
+}
+
+export async function getWebhookInfo(env) {
+  const r = await tgCall(env, 'getWebhookInfo', {});
+  return {
+    url: r.url || '',
+    pending: Number(r.pending_update_count) || 0,
+    lastError: r.last_error_message || '',
+    lastErrorAt: Number(r.last_error_date) || 0,
+    ip: r.ip_address || '',
+  };
+}
+
 function multipartChunks(env, filename, boundary) {
   const head =
     `--${boundary}\r\n` +

@@ -8,6 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { renderPage } from '../src/page/index.js';
+import { renderAccount } from '../src/page/account.js';
+import { renderSetup } from '../src/page/setup.js';
+import { renderLogin } from '../src/page/login.js';
 
 const OPEN = '<script>';
 const CLOSE = '</script>';
@@ -69,6 +72,14 @@ async function bundleWithKeepNames() {
 }
 
 const plain = compile(inlineOf(renderPage()), 'plain');
+
+// 独立页面（个人中心 / 安装页 / 登录页）也各自带内联脚本，一起编译，避免只有运行时才炸。
+const pages = [
+  ['account', renderAccount({ config: {} })],
+  ['setup', renderSetup()],
+  ['login', renderLogin({})],
+];
+for (const [label, html] of pages) compile(inlineOf(html), label);
 const kept = compile(await bundleWithKeepNames(), 'keepNames');
 
 const missing = missingHelpers(kept);

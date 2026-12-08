@@ -110,17 +110,27 @@ let env = await boot();
   t.eq(shortPw.status, 400, '弱口令拒绝安装');
   t.ok(shortJson.errors[0].includes('密码'), '提示密码太短');
 
+  const setupPage = await call(env, '/setup');
+  t.eq(setupPage.status, 200, '安装前可打开发装页');
+  t.ok((await setupPage.text()).includes('id="botToken"'), '安装页有可选的 Bot Token 字段');
+
   const done = await post(env, '/api/setup', {
     relayUrl: RELAY_BASE + '/',
     relayKey: KEY,
     password: PASSWORD,
     siteName: 'MyCloud',
     publicRead: true,
+    botToken: '123456789:AAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE',
+    chatId: '-1001234567890',
+    publicUrl: 'https://nas.example.com/',
   });
   var setupCookie = cookieOf(done);
+  const doneJson = await done.json();
   t.eq(done.status, 200, '安装成功');
   t.ok(setupCookie.startsWith('fg_session='), '安装后直接给会话');
   t.ok(await isInstalled(env), 'meta.installed 已写');
+  t.ok(doneJson.webhook && doneJson.webhook.ok, '安装时自动注册 Webhook');
+  t.eq(tg.state.webhook.url, 'https://nas.example.com/webhook', 'Webhook 指向本站公网地址');
 
   const rows = await env.DB.prepare('SELECT key, value FROM settings').all();
   const map = Object.fromEntries(rows.results.map((r) => [r.key, r.value]));
@@ -242,6 +252,95 @@ env = await boot();
   t.eq(ok.status, 200, '中继地址保存成功');
   const cfg = await (await call(env, '/api/account', { cookie })).json();
   t.eq(cfg.config.relayUrl, RELAY_BASE, '中继地址已保存');
+}
+
+// ---- 个人中心：Telegram 机器人 ----
+{
+  const bad = await post(env, '/api/account/telegram', { botToken: 'abc' }, { cookie, headers: CSRF });
+  t.eq(bad.status, 400, '格式错误的 Bot Token 拒绝');
+  t.ok((await bad.json()).errors.some((e) => e.includes('Token')), '提示 Token 格式');
+
+  const badChat = await post(env, '/api/account/telegram', { chatId: 'not a chat' }, { cookie, headers: CSRF });
+  t.eq(badChat.status, 400, '非法频道 ID 拒绝');
+
+  const TOKEN = '987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+  const saved = await post(env, '/api/account/telegram', {
+    botToken: TOKEN,
+    chatId: '-1009876543210',
+    publicUrl: 'https://cloud.example.com/',
+    allowedUsers: '111, 222 333',
+  }, { cookie, headers: CSRF });
+  const savedJson = await saved.json();
+  t.eq(saved.status, 200, '保存 Telegram 配置');
+  t.eq(savedJson.config.chatId, '-1009876543210', '频道 ID 回显');
+  t.eq(savedJson.config.publicUrl, 'https://cloud.example.com', '公网地址去掉结尾斜杠');
+  t.ok(savedJson.config.hasBotToken, '标记已配置 Bot Token');
+  t.eq(savedJson.config.botTokenMasked.slice(-4), TOKEN.slice(-4), 'Token 只回显后四位');
+  t.ok(savedJson.config.allowedUsers.includes('111'), '允许名单回显');
+  t.eq(savedJson.config.webhookUrl, 'https://cloud.example.com/webhook', '算出直连 Webhook 地址');
+
+  const rows = await env.DB.prepare('SELECT key, value FROM settings').all();
+  const map2 = Object.fromEntries(rows.results.map((r) => [r.key, r.value]));
+  t.eq(map2.BOT_TOKEN, TOKEN, 'Token 入库');
+  t.eq(map2.CHAT_ID, '-1009876543210', '频道 ID 入库');
+  t.eq(env.BOT_TOKEN, TOKEN, '内存 env 同步，无需重启');
+
+  const tested = await post(env, '/api/account/telegram/test', {}, { cookie, headers: CSRF });
+  const testJson = await tested.json();
+  t.eq(tested.status, 200, '测试连接成功');
+  t.eq(testJson.bot.username, 'filego_test_bot', '返回 Bot 用户名');
+  t.eq(testJson.chat.id, '-1009876543210', '读到频道信息');
+
+  tg.state.chatMissing = true;
+  const missing = await post(env, '/api/account/telegram/test', {}, { cookie, headers: CSRF });
+  const missingJson = await missing.json();
+  t.eq(missing.status, 400, 'Bot 不在频道里时测试失败');
+  t.ok(String(missingJson.error).includes('频道'), '提示把 Bot 加入频道');
+  tg.state.chatMissing = false;
+
+  const reg = await post(env, '/api/account/telegram/webhook', { action: 'register' }, { cookie, headers: CSRF });
+  const regJson = await reg.json();
+  t.eq(reg.status, 200, '注册 Webhook 成功');
+  t.eq(tg.state.webhook.url, 'https://cloud.example.com/webhook', '直连模式直接指向公网地址');
+  t.eq(regJson.mode, 'direct', '标记直连模式');
+
+  // 页面刚填、还没点“保存”就点注册：字段也要落库，否则 Telegram 推新 secret 会被 403
+  const regTyped = await post(env, '/api/account/telegram/webhook', {
+    action: 'register',
+    publicUrl: 'https://typed.example.com',
+    secret: 'typed-secret-9',
+  }, { cookie, headers: CSRF });
+  const regTypedJson = await regTyped.json();
+  t.eq(regTyped.status, 200, '未保存的字段也能直接注册');
+  t.eq(regTypedJson.url, 'https://typed.example.com/webhook', '用刚填的公网地址');
+  t.eq(regTypedJson.hasSecret, true, '带本次填的 secret');
+  const secretRow = await env.DB.prepare("SELECT value FROM settings WHERE key = 'WEBHOOK_SECRET'").first();
+  t.eq(secretRow.value, 'typed-secret-9', 'secret 已落库');
+  const accountHtml = await (await call(env, '/account', { cookie })).text();
+  t.ok(accountHtml.includes('Telegram 机器人') && accountHtml.includes('btnTgTest'), '个人中心有机器人卡片');
+
+  const status = await post(env, '/api/account/telegram/webhook', { action: 'status' }, { cookie, headers: CSRF });
+  t.eq(status.status, 200, '查询 Webhook 状态');
+
+  const del = await post(env, '/api/account/telegram/webhook', { action: 'delete' }, { cookie, headers: CSRF });
+  t.eq(del.status, 200, '解除 Webhook');
+  t.eq(tg.state.webhook.url, '', 'Webhook 已清空');
+
+  const httpUrl = await post(env, '/api/account/telegram', { publicUrl: 'http://cloud.example.com' }, { cookie, headers: CSRF });
+  t.eq(httpUrl.status, 200, 'http 公网地址也允许保存');
+  const regHttp = await post(env, '/api/account/telegram/webhook', { action: 'register' }, { cookie, headers: CSRF });
+  t.eq(regHttp.status, 400, 'http 地址不能注册 Webhook');
+  t.ok(String((await regHttp.json()).error).includes('https'), '提示必须是 https');
+
+  const cleared = await post(env, '/api/account/telegram', { clearBotToken: true }, { cookie, headers: CSRF });
+  t.eq(cleared.status, 200, '可以清空 Bot Token');
+  t.eq((await cleared.json()).config.hasBotToken, false, '清空后标记未配置');
+  t.eq(env.BOT_TOKEN || '', '', '内存 env 同步清空');
+
+  const restored = await post(env, '/api/account/telegram', { botToken: TOKEN }, { cookie, headers: CSRF });
+  t.eq(restored.status, 200, '可以重新填回 Token');
+  t.eq((await restored.json()).config.hasBotToken, true, '重新配置后可用');
+  t.eq(env.BOT_TOKEN, TOKEN, '内存 env 恢复');
 }
 
 // ---- 备份到 Telegram ----

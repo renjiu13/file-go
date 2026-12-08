@@ -169,4 +169,22 @@ function docMsg(fields = {}) {
   t.eq(noKey.status, 403, 'unconfigured relay key still 403');
 }
 
+{
+  // 直连模式：只带 secret_token、不带中继密钥也能进来
+  const { env } = await envFor({ RELAY_KEY: 'test-relay-key', WEBHOOK_SECRET: 'direct-secret-1' });
+  const noSecret = await post(env, docMsg({ fileId: 'direct1' }), { 'X-Relay-Key': '' });
+  t.eq(noSecret.status, 403, '直连模式缺 secret 403');
+  const wrongSecret = await post(env, docMsg({ fileId: 'direct2' }), {
+    'X-Relay-Key': '',
+    'X-Telegram-Bot-Api-Secret-Token': 'bad',
+  });
+  t.eq(wrongSecret.status, 403, '直连模式错 secret 403');
+  const ok = await post(env, docMsg({ fileId: 'direct3' }), {
+    'X-Relay-Key': '',
+    'X-Telegram-Bot-Api-Secret-Token': 'direct-secret-1',
+  });
+  t.eq(ok.status, 200, '直连模式正确 secret 200');
+  t.eq((await ok.json()).ok, true, '直连模式完成入库');
+}
+
 t.done();

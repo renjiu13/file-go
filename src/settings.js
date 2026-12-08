@@ -14,6 +14,10 @@ export const CONFIG_KEYS = [
   'RELAY_KEY',
   'PASSWORD_HASH',
   'SESSION_SECRET',
+  'BOT_TOKEN',
+  'CHAT_ID',
+  'PUBLIC_URL',
+  'WEBHOOK_SECRET',
   'TELEGRAM_ALLOWED_USERS',
   'WEBDAV_USER',
   'WEBDAV_PASS',
@@ -96,6 +100,23 @@ export async function saveSettings(env, patch, opts = {}) {
       if (value && !parsePasswordHash(value)) errors.push('口令哈希格式不合法');
     } else if (key === 'PUBLIC_READ' || key === 'BACKUP_AUTO') {
       value = value === '1' || value === 'true' || value === 'on' ? '1' : '0';
+    } else if (key === 'BOT_TOKEN') {
+      if (value && !/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(value)) {
+        errors.push('Bot Token 格式不对，应形如 123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxx');
+      }
+    } else if (key === 'CHAT_ID') {
+      if (value && !/^(-?\d+|@[A-Za-z][A-Za-z0-9_]{3,})$/.test(value)) {
+        errors.push('Chat ID 应为数字（如 -1001234567890）或 @频道用户名');
+      }
+    } else if (key === 'PUBLIC_URL') {
+      value = normalizeBaseUrl(value);
+      if (value && !isValidRelayUrl(value)) errors.push('公网地址不是合法的 http(s) 地址');
+    } else if (key === 'WEBHOOK_SECRET') {
+      if (value && !/^[A-Za-z0-9_-]{1,256}$/.test(value)) {
+        errors.push('Webhook Secret 只能包含字母、数字、下划线和连字符，长度 1–256');
+      }
+    } else if (key === 'TELEGRAM_ALLOWED_USERS') {
+      value = value.replace(/[^0-9,\s]/g, '').replace(/\s+/g, ' ').trim();
     } else if (key === 'BACKUP_KEEP' || key === 'BACKUP_INTERVAL_HOURS' || key === 'SESSION_TTL_HOURS') {
       const n = Number(value);
       if (!Number.isInteger(n) || n <= 0) errors.push(`${key} 必须是正整数`);
@@ -123,6 +144,17 @@ export async function makeCredentials(password) {
 }
 
 // 给页面用的脱敏配置
+function mask(value) {
+  const s = String(value || '');
+  return s ? '••••••' + s.slice(-4) : '';
+}
+
+// 注册 Webhook 的默认地址：优先本站公网地址（Telegram 直连），否则走中继转发
+export function webhookUrlFor(env) {
+  const base = String(env.PUBLIC_URL || env.RELAY_URL || '').replace(/\/+$/, '');
+  return base ? base + '/webhook' : '';
+}
+
 export function publicConfig(env) {
   const key = String(env.RELAY_KEY || '');
   return {
@@ -136,5 +168,16 @@ export function publicConfig(env) {
     backupAuto: String(env.BACKUP_AUTO || '0') === '1',
     backupKeep: Number(env.BACKUP_KEEP || DEFAULTS.BACKUP_KEEP),
     backupIntervalHours: Number(env.BACKUP_INTERVAL_HOURS || DEFAULTS.BACKUP_INTERVAL_HOURS),
+    // Telegram 机器人
+    botTokenMasked: mask(env.BOT_TOKEN),
+    hasBotToken: !!env.BOT_TOKEN,
+    chatId: env.CHAT_ID || '',
+    publicUrl: env.PUBLIC_URL || '',
+    webhookSecretMasked: mask(env.WEBHOOK_SECRET),
+    hasWebhookSecret: !!env.WEBHOOK_SECRET,
+    allowedUsers: env.TELEGRAM_ALLOWED_USERS || '',
+    webhookUrl: webhookUrlFor(env),
+    telegramReady: !!(env.BOT_TOKEN && env.CHAT_ID && env.RELAY_URL && env.RELAY_KEY),
+    telegramMode: env.PUBLIC_URL ? 'direct' : 'relay',
   };
 }

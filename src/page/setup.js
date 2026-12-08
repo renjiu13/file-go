@@ -20,6 +20,16 @@ export function renderSetup() {
     <span class="msg" id="testMsg" style="margin:0"></span>
   </div>
 
+  <label class="field">Bot Token（可选）
+    <input id="botToken" type="password" placeholder="123456789:AAE…（之后也能在个人中心填）" autocomplete="off">
+  </label>
+  <label class="field">存储频道 Chat ID（可选）
+    <input id="chatId" type="text" placeholder="-1001234567890" autocomplete="off">
+  </label>
+  <label class="field">本站公网地址（可选，用于注册 Webhook）
+    <input id="publicUrl" type="text" placeholder="https://file.example.com（留空则走中继转发）" autocomplete="off">
+  </label>
+
   <label class="field">站点名称（可选）
     <input id="siteName" type="text" placeholder="File-Go!" autocomplete="off">
   </label>
@@ -51,7 +61,10 @@ export function renderSetup() {
       relayUrl: $('relayUrl').value.trim(),
       relayKey: $('relayKey').value.trim(),
       siteName: $('siteName').value.trim(),
-      publicRead: $('publicRead').checked ? '1' : '0'
+      publicRead: $('publicRead').checked ? '1' : '0',
+      botToken: $('botToken').value.trim(),
+      chatId: $('chatId').value.trim(),
+      publicUrl: $('publicUrl').value.trim()
     };
     if (withPassword) body.password = $('password').value;
     return body;

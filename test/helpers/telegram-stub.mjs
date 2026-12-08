@@ -102,6 +102,42 @@ export function installTelegram(options = {}) {
       return Response.json({ ok: true, result: { message_id: 900 + state.messages.length } });
     }
     if (method === 'deleteMessage') return Response.json({ ok: true, result: true });
+    if (method === 'getMe') {
+      return Response.json({
+        ok: true,
+        result: { id: 777000, is_bot: true, first_name: 'File Go', username: 'filego_test_bot' },
+      });
+    }
+    if (method === 'getChat') {
+      const body = init.body ? JSON.parse(await new Response(init.body).text()) : {};
+      if (state.chatMissing) {
+        return Response.json({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }, { status: 400 });
+      }
+      return Response.json({
+        ok: true,
+        result: { id: body.chat_id, type: 'channel', title: '存储频道', username: 'store_chan' },
+      });
+    }
+    if (method === 'setWebhook') {
+      const body = init.body ? JSON.parse(await new Response(init.body).text()) : {};
+      state.webhook = { url: body.url || '', secret: body.secret_token || '', allowedUpdates: body.allowed_updates || [] };
+      return Response.json({ ok: true, result: true });
+    }
+    if (method === 'deleteWebhook') {
+      state.webhook = { url: '', secret: '', allowedUpdates: [] };
+      return Response.json({ ok: true, result: true });
+    }
+    if (method === 'getWebhookInfo') {
+      const w = state.webhook || { url: '' };
+      return Response.json({
+        ok: true,
+        result: {
+          url: w.url || '',
+          pending_update_count: state.pendingUpdates || 0,
+          last_error_message: state.webhookError || '',
+        },
+      });
+    }
     return Response.json({ ok: true, result: true });
   };
 

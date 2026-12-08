@@ -5,6 +5,8 @@ import { renderShell } from './shell.js';
 
 export function renderAccount(info) {
   const cfg = info || {};
+  const esc = (v) =>
+    String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const body = `
 <div class="card">
   <h2>站点</h2>
@@ -29,6 +31,35 @@ export function renderAccount(info) {
     <button id="btnRelay" type="button">测试并保存</button>
     <span class="msg" id="relayMsg" style="margin:0"></span>
   </div>
+</div>
+
+<div class="card">
+  <h2>Telegram 机器人</h2>
+  <p class="hint">Bot Token 保存在本机数据库，调用时随请求交给中继（Worker 上不再配也可以）。保存后点“测试连接”，再“注册 Webhook”，Bot 就能收文件了。</p>
+  <label class="field">Bot Token
+    <input id="botToken" type="password" value="" placeholder="${cfg.hasBotToken ? '已保存 ' + esc(cfg.botTokenMasked) + '（留空保持不变）' : '123456789:AAE…'}（从 @BotFather 获取）" autocomplete="off">
+  </label>
+  <label class="field">存储频道 Chat ID
+    <input id="tgChatId" type="text" value="${esc(cfg.chatId)}" placeholder="-1001234567890" autocomplete="off">
+  </label>
+  <label class="field">本站公网地址（注册 Webhook 用）
+    <input id="publicUrl" type="text" value="${esc(cfg.publicUrl)}" placeholder="https://file.example.com（留空则走中继转发）" autocomplete="off">
+  </label>
+  <label class="field">Webhook Secret（可选）
+    <input id="webhookSecret" type="password" value="" placeholder="${cfg.hasWebhookSecret ? '已保存 ' + esc(cfg.webhookSecretMasked) + '（留空保持不变）' : '字母/数字/下划线/连字符'}" autocomplete="off">
+  </label>
+  <label class="field">允许入库的 Telegram 用户 ID
+    <input id="allowedUsers" type="text" value="${esc(cfg.allowedUsers)}" placeholder="留空 = 所有人；多个用逗号分隔" autocomplete="off">
+  </label>
+  <div class="row" style="flex-wrap:wrap">
+    <button id="btnTgSave" class="primary" type="button">保存</button>
+    <button id="btnTgTest" type="button">测试连接</button>
+    <button id="btnTgWebhook" type="button">注册 Webhook</button>
+    <button id="btnTgStatus" type="button">Webhook 状态</button>
+    <button id="btnTgDelete" class="danger" type="button">解除</button>
+  </div>
+  <div class="msg" id="tgMsg"></div>
+  <div class="note" id="tgInfo">Webhook 地址：${cfg.webhookUrl ? esc(cfg.webhookUrl) : '未配置'}（${cfg.telegramMode === 'direct' ? 'Telegram 直连本站' : '经中继转发'}）</div>
 </div>
 
 <div class="card">
@@ -145,6 +176,92 @@ export function renderAccount(info) {
       $('btnRelay').disabled = false;
       say($('relayMsg'), '网络错误');
     });
+  });
+
+  // ---- Telegram 机器人 ----
+  function tgFields() {
+    return {
+      botToken: $('botToken').value.trim(),
+      chatId: $('tgChatId').value.trim(),
+      publicUrl: $('publicUrl').value.trim(),
+      webhookSecret: $('webhookSecret').value.trim(),
+      allowedUsers: $('allowedUsers').value.trim()
+    };
+  }
+  function tgBusy(btn, busy) { ['btnTgSave', 'btnTgTest', 'btnTgWebhook', 'btnTgStatus', 'btnTgDelete'].forEach(function (id) { $(id).disabled = busy; }); }
+  $('btnTgSave').addEventListener('click', function () {
+    tgBusy(null, true);
+    say($('tgMsg'), '正在保存…', true);
+    post('/api/account/telegram', tgFields()).then(function (r) {
+      tgBusy(null, false);
+      if (r.status === 200 && r.data.ok) {
+        say($('tgMsg'), '已保存', true);
+        $('botToken').value = '';
+        $('webhookSecret').value = '';
+        var cfg = r.data.config || {};
+        if (cfg.webhookUrl) $('tgInfo').textContent = 'Webhook 地址：' + cfg.webhookUrl + '（' + (cfg.telegramMode === 'direct' ? 'Telegram 直连本站' : '经中继转发') + '）';
+        // 掩码提示跟着更新，免得以为没保存上
+        $('botToken').placeholder = cfg.hasBotToken ? '已保存 ' + cfg.botTokenMasked + '（留空保持不变）' : '123456789:AAE…（从 @BotFather 获取）';
+        $('webhookSecret').placeholder = cfg.hasWebhookSecret ? '已保存 ' + cfg.webhookSecretMasked + '（留空保持不变）' : '字母/数字/下划线/连字符';
+      } else {
+        say($('tgMsg'), (r.data && (r.data.error || (r.data.errors || []).join('；'))) || '保存失败');
+      }
+    }).catch(function () { tgBusy(null, false); say($('tgMsg'), '网络错误'); });
+  });
+
+  $('btnTgTest').addEventListener('click', function () {
+    tgBusy(null, true);
+    say($('tgMsg'), '正在连接 Telegram…', true);
+    post('/api/account/telegram/test', tgFields()).then(function (r) {
+      tgBusy(null, false);
+      if (r.status === 200 && r.data.ok) {
+        var bot = r.data.bot || {}, chat = r.data.chat;
+        var text = '连接成功：@' + (bot.username || bot.id);
+        if (chat) text += '，存储频道：' + (chat.title || chat.username || chat.id);
+        say($('tgMsg'), text, true);
+      } else {
+        say($('tgMsg'), (r.data && r.data.error) || '连接失败');
+      }
+    }).catch(function () { tgBusy(null, false); say($('tgMsg'), '网络错误'); });
+  });
+
+  $('btnTgWebhook').addEventListener('click', function () {
+    tgBusy(null, true);
+    say($('tgMsg'), '正在注册 Webhook…', true);
+    var f = tgFields();
+    post('/api/account/telegram/webhook', { action: 'register', botToken: f.botToken, chatId: f.chatId, url: '', secret: f.webhookSecret })
+      .then(function (r) {
+        tgBusy(null, false);
+        if (r.status === 200 && r.data.ok) {
+          say($('tgMsg'), 'Webhook 已注册：' + r.data.url + (r.data.hasSecret ? '（带 secret）' : ''), true);
+        } else {
+          say($('tgMsg'), (r.data && r.data.error) || '注册失败');
+        }
+      }).catch(function () { tgBusy(null, false); say($('tgMsg'), '网络错误'); });
+  });
+
+  $('btnTgStatus').addEventListener('click', function () {
+    tgBusy(null, true);
+    post('/api/account/telegram/webhook', { action: 'status', botToken: $('botToken').value.trim() }).then(function (r) {
+      tgBusy(null, false);
+      if (r.status === 200 && r.data.ok) {
+        var w = r.data.webhook || {};
+        say($('tgMsg'), w.url
+          ? 'Webhook：' + w.url + '；待处理更新 ' + w.pending + (w.lastError ? '；最近错误：' + w.lastError : '')
+          : '尚未注册 Webhook', true);
+      } else {
+        say($('tgMsg'), (r.data && r.data.error) || '查询失败');
+      }
+    }).catch(function () { tgBusy(null, false); say($('tgMsg'), '网络错误'); });
+  });
+
+  $('btnTgDelete').addEventListener('click', function () {
+    if (!confirm('解除 Webhook？Bot 将不再接收新文件。')) return;
+    tgBusy(null, true);
+    post('/api/account/telegram/webhook', { action: 'delete', botToken: $('botToken').value.trim() }).then(function (r) {
+      tgBusy(null, false);
+      say($('tgMsg'), r.status === 200 && r.data.ok ? '已解除 Webhook' : ((r.data && r.data.error) || '解除失败'), r.status === 200 && r.data.ok);
+    }).catch(function () { tgBusy(null, false); say($('tgMsg'), '网络错误'); });
   });
 
   // ---- 密码 ----
