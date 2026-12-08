@@ -299,6 +299,7 @@ export async function handleDav(env, request, url) {
       mime: guessMime(name) || 'application/octet-stream',
       chunkSize: size,
       chunkCount: 1,
+      source: 'webdav',
     });
     await addPart(env, id, 0, uploaded.fileId, uploaded.messageId, size, null);
     return new Response(null, {

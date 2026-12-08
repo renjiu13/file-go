@@ -23,6 +23,9 @@ export function renderSetup() {
   <label class="field">Bot Token（可选）
     <input id="botToken" type="password" placeholder="123456789:AAE…（之后也能在个人中心填）" autocomplete="off">
   </label>
+  <label class="field">Bot 所有者用户 ID（配置 Bot 时必填）
+    <input id="botOwnerId" type="text" placeholder="123456789（向 @userinfobot 查询）" autocomplete="off">
+  </label>
   <label class="field">存储频道 Chat ID（可选）
     <input id="chatId" type="text" placeholder="-1001234567890" autocomplete="off">
   </label>
@@ -63,6 +66,7 @@ export function renderSetup() {
       siteName: $('siteName').value.trim(),
       publicRead: $('publicRead').checked ? '1' : '0',
       botToken: $('botToken').value.trim(),
+      botOwnerId: $('botOwnerId').value.trim(),
       chatId: $('chatId').value.trim(),
       publicUrl: $('publicUrl').value.trim()
     };

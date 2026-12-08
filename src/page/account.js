@@ -35,9 +35,15 @@ export function renderAccount(info) {
 
 <div class="card">
   <h2>Telegram 机器人</h2>
-  <p class="hint">Bot Token 保存在本机数据库，调用时随请求交给中继（Worker 上不再配也可以）。保存后点“测试连接”，再“注册 Webhook”，Bot 就能收文件了。</p>
+  <p class="hint">把文件发给 Bot 即入库，文件保存在你与 Bot 的私聊里，只写元数据、不下载不转发。Bot 只接受所有者本人，其他用户会收到「未授权」。Bot Token 保存在本机数据库，调用时随请求交给中继。</p>
   <label class="field">Bot Token
     <input id="botToken" type="password" value="" placeholder="${cfg.hasBotToken ? '已保存 ' + esc(cfg.botTokenMasked) + '（留空保持不变）' : '123456789:AAE…'}（从 @BotFather 获取）" autocomplete="off">
+  </label>
+  <label class="field">Bot 所有者用户 ID
+    <input id="botOwnerId" type="text" value="${esc(cfg.botOwnerId)}" placeholder="123456789（向 @userinfobot 查询；留空时回退到下方白名单）" autocomplete="off">
+  </label>
+  <label class="field">单文件入库上限（MB）
+    <input id="botMaxFileSizeMb" type="number" min="1" max="20" step="0.5" value="${Number((cfg.botMaxFileSize || 20971520) / 1048576).toFixed(1).replace(/\.0$/, '')}">
   </label>
   <label class="field">存储频道 Chat ID
     <input id="tgChatId" type="text" value="${esc(cfg.chatId)}" placeholder="-1001234567890" autocomplete="off">
@@ -48,8 +54,8 @@ export function renderAccount(info) {
   <label class="field">Webhook Secret（可选）
     <input id="webhookSecret" type="password" value="" placeholder="${cfg.hasWebhookSecret ? '已保存 ' + esc(cfg.webhookSecretMasked) + '（留空保持不变）' : '字母/数字/下划线/连字符'}" autocomplete="off">
   </label>
-  <label class="field">允许入库的 Telegram 用户 ID
-    <input id="allowedUsers" type="text" value="${esc(cfg.allowedUsers)}" placeholder="留空 = 所有人；多个用逗号分隔" autocomplete="off">
+  <label class="field">允许入库的 Telegram 用户 ID（旧版白名单）
+    <input id="allowedUsers" type="text" value="${esc(cfg.allowedUsers)}" placeholder="仅在未设置所有者 ID 时生效；多个用逗号分隔" autocomplete="off">
   </label>
   <div class="row" style="flex-wrap:wrap">
     <button id="btnTgSave" class="primary" type="button">保存</button>
@@ -182,6 +188,8 @@ export function renderAccount(info) {
   function tgFields() {
     return {
       botToken: $('botToken').value.trim(),
+      botOwnerId: $('botOwnerId').value.trim(),
+      botMaxFileSizeMb: $('botMaxFileSizeMb').value.trim(),
       chatId: $('tgChatId').value.trim(),
       publicUrl: $('publicUrl').value.trim(),
       webhookSecret: $('webhookSecret').value.trim(),
@@ -229,7 +237,7 @@ export function renderAccount(info) {
     tgBusy(null, true);
     say($('tgMsg'), '正在注册 Webhook…', true);
     var f = tgFields();
-    post('/api/account/telegram/webhook', { action: 'register', botToken: f.botToken, chatId: f.chatId, url: '', secret: f.webhookSecret })
+    post('/api/account/telegram/webhook', { action: 'register', botToken: f.botToken, botOwnerId: f.botOwnerId, botMaxFileSizeMb: f.botMaxFileSizeMb, chatId: f.chatId, url: '', secret: f.webhookSecret })
       .then(function (r) {
         tgBusy(null, false);
         if (r.status === 200 && r.data.ok) {

@@ -15,6 +15,8 @@ export const CONFIG_KEYS = [
   'PASSWORD_HASH',
   'SESSION_SECRET',
   'BOT_TOKEN',
+  'BOT_OWNER_ID',
+  'BOT_MAX_FILE_SIZE',
   'CHAT_ID',
   'PUBLIC_URL',
   'WEBHOOK_SECRET',
@@ -104,6 +106,15 @@ export async function saveSettings(env, patch, opts = {}) {
       if (value && !/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(value)) {
         errors.push('Bot Token 格式不对，应形如 123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxx');
       }
+    } else if (key === 'BOT_OWNER_ID') {
+      if (value && !/^\d{5,20}$/.test(value)) {
+        errors.push('Bot 所有者 ID 应为数字 Telegram 用户 ID（如 123456789）');
+      }
+    } else if (key === 'BOT_MAX_FILE_SIZE') {
+      const n = Number(value);
+      if (value && (!Number.isInteger(n) || n <= 0 || n > 20 * 1024 * 1024)) {
+        errors.push('Bot 文件大小上限必须在 1 到 20 MB 之间');
+      }
     } else if (key === 'CHAT_ID') {
       if (value && !/^(-?\d+|@[A-Za-z][A-Za-z0-9_]{3,})$/.test(value)) {
         errors.push('Chat ID 应为数字（如 -1001234567890）或 @频道用户名');
@@ -171,6 +182,8 @@ export function publicConfig(env) {
     // Telegram 机器人
     botTokenMasked: mask(env.BOT_TOKEN),
     hasBotToken: !!env.BOT_TOKEN,
+    botOwnerId: env.BOT_OWNER_ID || '',
+    botMaxFileSize: Number(env.BOT_MAX_FILE_SIZE) > 0 ? Number(env.BOT_MAX_FILE_SIZE) : 20 * 1024 * 1024,
     chatId: env.CHAT_ID || '',
     publicUrl: env.PUBLIC_URL || '',
     webhookSecretMasked: mask(env.WEBHOOK_SECRET),

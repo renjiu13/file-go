@@ -33,11 +33,35 @@ export function mapNode(r) {
     deletedAt: r.deleted_at ?? null,
     trashId: r.trash_id ?? null,
     shareToken: r.share_token ?? null,
+    source: r.source || 'web',
+    fileUniqueId: r.file_unique_id ?? null,
   };
 }
 
 export async function getNode(env, id) {
   const row = await env.DB.prepare('SELECT * FROM nodes WHERE id = ?').bind(id).first();
+  return mapNode(row);
+}
+
+// 节点在仓库里的完整路径（不含前导 /），用于 Bot 的去重回复。
+export async function getNodePath(env, node) {
+  const names = [];
+  let cur = node;
+  for (let guard = 0; cur && guard < 1000; guard++) {
+    names.unshift(cur.name);
+    cur = cur.parentId ? await getNode(env, cur.parentId) : null;
+  }
+  return names.join('/');
+}
+
+// Bot 去重：同一个 Telegram 文件（file_unique_id）只要还有活跃节点就算已存在。
+export async function findLiveByFileUniqueId(env, fileUniqueId) {
+  if (!fileUniqueId) return null;
+  const row = await env.DB.prepare(
+    `SELECT * FROM nodes
+     WHERE file_unique_id = ? AND kind = 'file' AND status = 'ready' AND deleted_at IS NULL
+     ORDER BY created_at ASC LIMIT 1`
+  ).bind(fileUniqueId).first();
   return mapNode(row);
 }
 
@@ -172,7 +196,7 @@ export async function createDir(env, parentId, name) {
 }
 
 // 按路径确保目录存在（Webhook 的 caption 用），遇到同名文件时保留两者。
-export async function ensureDirPath(env, path) {
+export async function ensureDirPath(env, path, source = 'web') {
   const segs = String(path || '').split('/').filter(Boolean);
   let parentId = null;
   for (const seg of segs) {
@@ -190,9 +214,9 @@ export async function ensureDirPath(env, path) {
     const id = await newShortId(env);
     const now = Date.now();
     await env.DB.prepare(
-      `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at, updated_at)
-       VALUES (?, ?, 'dir', 'ready', ?, 0, NULL, NULL, 0, ?, ?)`
-    ).bind(id, parentId, finalName, now, now).run();
+      `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, source, created_at, updated_at)
+       VALUES (?, ?, 'dir', 'ready', ?, 0, NULL, NULL, 0, ?, ?, ?)`
+    ).bind(id, parentId, finalName, source, now, now).run();
     parentId = id;
   }
   return parentId;
@@ -204,8 +228,8 @@ export async function insertFileNode(env, opts) {
   const id = opts.id || (await newShortId(env));
   await env.DB.prepare(
     `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count,
-                        replace_id, expires_at, created_at, updated_at)
-     VALUES (?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                        replace_id, expires_at, source, file_unique_id, created_at, updated_at)
+     VALUES (?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id,
     opts.parentId ?? null,
@@ -217,6 +241,8 @@ export async function insertFileNode(env, opts) {
     opts.chunkCount || 0,
     opts.replaceId ?? null,
     opts.expiresAt ?? null,
+    opts.source || 'web',
+    opts.fileUniqueId ?? null,
     opts.createdAt || now,
     now
   ).run();
@@ -348,14 +374,14 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
     if (trashClash) stmts.push(softDeleteStmt(env, trashClash, now));
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at, updated_at)
-         VALUES (?, ?, 'file', 'ready', ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(newTopId, target.id, finalName, src.size, src.mime || null, src.chunkSize, src.chunkCount, now, now)
+        `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at, updated_at, source, file_unique_id)
+         VALUES (?, ?, 'file', 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(newTopId, target.id, finalName, src.size, src.mime || null, src.chunkSize, src.chunkCount, now, now, src.source || 'web', src.fileUniqueId ?? null)
     );
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO file_parts (node_id, idx, tg_file_id, message_id, size, sha256)
-         SELECT ?, idx, tg_file_id, NULL, size, sha256 FROM file_parts WHERE node_id = ?`
+        `INSERT INTO file_parts (node_id, idx, tg_file_id, message_id, chat_id, size, sha256)
+         SELECT ?, idx, tg_file_id, NULL, chat_id, size, sha256 FROM file_parts WHERE node_id = ?`
       ).bind(newTopId, id)
     );
     try {
@@ -375,7 +401,8 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
        SELECT n.id FROM nodes n JOIN sub s ON n.parent_id = s.id
        WHERE n.deleted_at IS NULL
      )
-     SELECT id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at
+     SELECT id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at,
+            source, file_unique_id
      FROM nodes WHERE id IN (SELECT id FROM sub)`
   ).bind(id).all();
   const rows = subRes.results || [];
@@ -388,7 +415,7 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
        SELECT n.id FROM nodes n JOIN sub s ON n.parent_id = s.id
        WHERE n.deleted_at IS NULL
      )
-     SELECT node_id, idx, tg_file_id, size, sha256
+     SELECT node_id, idx, tg_file_id, chat_id, size, sha256
      FROM file_parts WHERE node_id IN (SELECT id FROM sub)`
   ).bind(id).all();
   const parts = partsRes.results || [];
@@ -415,8 +442,8 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
     const newParent = isTop ? target.id : newIds.get(row.parent_id) || target.id;
     nodeStmts.push(
       env.DB.prepare(
-        `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at, updated_at)
-         VALUES (?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO nodes (id, parent_id, kind, status, name, size, mime, chunk_size, chunk_count, created_at, updated_at, source, file_unique_id)
+         VALUES (?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         newIds.get(row.id),
         newParent,
@@ -427,7 +454,9 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
         row.chunk_size ?? null,
         Number(row.chunk_count) || 0,
         Number(row.created_at) || now,
-        now
+        now,
+        row.source || 'web',
+        row.file_unique_id ?? null
       )
     );
     if (isTop) newTopId = newIds.get(row.id);
@@ -436,9 +465,9 @@ export async function copyNode(env, id, targetId, rawConflict = null) {
   for (const part of parts) {
     nodeStmts.push(
       env.DB.prepare(
-        `INSERT INTO file_parts (node_id, idx, tg_file_id, message_id, size, sha256)
-         VALUES (?, ?, ?, NULL, ?, ?)`
-      ).bind(newIds.get(part.node_id), part.idx, part.tg_file_id, part.size, part.sha256 ?? null)
+        `INSERT INTO file_parts (node_id, idx, tg_file_id, message_id, chat_id, size, sha256)
+         VALUES (?, ?, ?, NULL, ?, ?, ?)`
+      ).bind(newIds.get(part.node_id), part.idx, part.tg_file_id, part.chat_id ?? null, part.size, part.sha256 ?? null)
     );
   }
 

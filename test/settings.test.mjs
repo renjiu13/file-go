@@ -112,7 +112,19 @@ let env = await boot();
 
   const setupPage = await call(env, '/setup');
   t.eq(setupPage.status, 200, '安装前可打开发装页');
-  t.ok((await setupPage.text()).includes('id="botToken"'), '安装页有可选的 Bot Token 字段');
+  const setupHtml = await setupPage.text();
+  t.ok(setupHtml.includes('id="botToken"'), '安装页有可选的 Bot Token 字段');
+  t.ok(setupHtml.includes('id="botOwnerId"'), '安装页有 Bot 所有者字段');
+
+  const noOwner = await post(env, '/api/setup', {
+    relayUrl: RELAY_BASE,
+    relayKey: KEY,
+    password: PASSWORD,
+    botToken: '123456789:AAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE',
+  });
+  const noOwnerJson = await noOwner.json();
+  t.eq(noOwner.status, 400, '配置 Bot 但缺所有者时拒绝安装');
+  t.ok(String(noOwnerJson.errors[0]).includes('所有者'), '提示填写 Bot 所有者');
 
   const done = await post(env, '/api/setup', {
     relayUrl: RELAY_BASE + '/',
@@ -121,6 +133,7 @@ let env = await boot();
     siteName: 'MyCloud',
     publicRead: true,
     botToken: '123456789:AAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE',
+    botOwnerId: '12345',
     chatId: '-1001234567890',
     publicUrl: 'https://nas.example.com/',
   });
@@ -138,6 +151,7 @@ let env = await boot();
   t.eq(map.RELAY_KEY, KEY, '中继密钥入库');
   t.eq(map.PUBLIC_READ, '1', '公开只读入库');
   t.eq(map.SITE_NAME, 'MyCloud', '站点名入库');
+  t.eq(map.BOT_OWNER_ID, '12345', 'Bot 所有者入库');
   t.ok(String(map.PASSWORD_HASH).startsWith('pbkdf2-sha256$'), '口令只存哈希');
   t.ok(String(map.SESSION_SECRET).length >= 32, '会话密钥入库');
 
@@ -266,6 +280,8 @@ env = await boot();
   const TOKEN = '987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
   const saved = await post(env, '/api/account/telegram', {
     botToken: TOKEN,
+    botOwnerId: '555666777',
+    botMaxFileSizeMb: '10',
     chatId: '-1009876543210',
     publicUrl: 'https://cloud.example.com/',
     allowedUsers: '111, 222 333',
@@ -273,6 +289,8 @@ env = await boot();
   const savedJson = await saved.json();
   t.eq(saved.status, 200, '保存 Telegram 配置');
   t.eq(savedJson.config.chatId, '-1009876543210', '频道 ID 回显');
+  t.eq(savedJson.config.botOwnerId, '555666777', 'Bot 所有者回显');
+  t.eq(savedJson.config.botMaxFileSize, 10 * 1024 * 1024, '大小上限按 MB 转字节');
   t.eq(savedJson.config.publicUrl, 'https://cloud.example.com', '公网地址去掉结尾斜杠');
   t.ok(savedJson.config.hasBotToken, '标记已配置 Bot Token');
   t.eq(savedJson.config.botTokenMasked.slice(-4), TOKEN.slice(-4), 'Token 只回显后四位');
@@ -283,7 +301,16 @@ env = await boot();
   const map2 = Object.fromEntries(rows.results.map((r) => [r.key, r.value]));
   t.eq(map2.BOT_TOKEN, TOKEN, 'Token 入库');
   t.eq(map2.CHAT_ID, '-1009876543210', '频道 ID 入库');
+  t.eq(map2.BOT_OWNER_ID, '555666777', 'Bot 所有者入库');
+  t.eq(map2.BOT_MAX_FILE_SIZE, String(10 * 1024 * 1024), '大小上限以字节入库');
   t.eq(env.BOT_TOKEN, TOKEN, '内存 env 同步，无需重启');
+
+  const badOwner = await post(env, '/api/account/telegram', { botOwnerId: 'abc' }, { cookie, headers: CSRF });
+  t.eq(badOwner.status, 400, '非数字 Bot 所有者拒绝');
+  const tooBig = await post(env, '/api/account/telegram', { botMaxFileSizeMb: '25' }, { cookie, headers: CSRF });
+  t.eq(tooBig.status, 400, '超过 20 MB 的上限拒绝');
+  const badMb = await post(env, '/api/account/telegram', { botMaxFileSizeMb: 'abc' }, { cookie, headers: CSRF });
+  t.eq(badMb.status, 400, '非法大小上限拒绝');
 
   const tested = await post(env, '/api/account/telegram/test', {}, { cookie, headers: CSRF });
   const testJson = await tested.json();

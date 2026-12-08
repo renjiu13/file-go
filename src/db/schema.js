@@ -23,7 +23,9 @@ const SCHEMA_SQL = [
     updated_at  INTEGER NOT NULL,
     deleted_at  INTEGER,
     trash_id    TEXT,
-    share_token TEXT
+    share_token TEXT,
+    source      TEXT NOT NULL DEFAULT 'web',
+    file_unique_id TEXT
   )`,
 
   // 同一目录内名称唯一（大小写不敏感），文件与目录共用命名空间。
@@ -45,6 +47,7 @@ const SCHEMA_SQL = [
     idx        INTEGER NOT NULL,
     tg_file_id TEXT NOT NULL,
     message_id INTEGER,
+    chat_id    TEXT,
     size       INTEGER NOT NULL,
     sha256     TEXT,
     PRIMARY KEY (node_id, idx)
@@ -145,6 +148,26 @@ async function ensureShareColumn(env) {
   ).run();
 }
 
+// Bot 来源与去重字段；旧库没有这些列时补上。
+async function ensureBotColumns(env) {
+  const alters = [
+    "ALTER TABLE nodes ADD COLUMN source TEXT NOT NULL DEFAULT 'web'",
+    'ALTER TABLE nodes ADD COLUMN file_unique_id TEXT',
+    'ALTER TABLE file_parts ADD COLUMN chat_id TEXT',
+  ];
+  for (const sql of alters) {
+    try {
+      await env.DB.prepare(sql).run();
+    } catch (err) {
+      if (!/duplicate column/i.test(String((err && err.message) || err))) throw err;
+    }
+  }
+  await env.DB.prepare(
+    'CREATE INDEX IF NOT EXISTS idx_nodes_file_unique ' +
+    'ON nodes(file_unique_id) WHERE file_unique_id IS NOT NULL',
+  ).run();
+}
+
 export async function initSchema(env) {
   if (schemaReady) return;
   if (initPromise) return initPromise;
@@ -153,6 +176,7 @@ export async function initSchema(env) {
     try {
       await env.DB.batch(SCHEMA_SQL.map((sql) => env.DB.prepare(sql)));
       await ensureShareColumn(env);
+      await ensureBotColumns(env);
       await migrateLegacy(env);
       schemaReady = true;
     } catch (err) {

@@ -93,9 +93,12 @@ export async function uploadPart(env, stream, size, filename) {
   return { fileId: data.fileId, messageId: data.messageId };
 }
 
-export async function downloadPart(env, fileId, from, to) {
+export async function downloadPart(env, fileId, from, to, chatId = null) {
+  const headers = { Range: 'bytes=' + from + '-' + to };
+  // 私聊/频道来源不同：优先用分片记录的 chat_id，否则沿用 env.CHAT_ID
+  headers['X-Chat-Id'] = String(chatId || env.CHAT_ID || '');
   return fetch(base(env) + '/relay/file/' + encodeURIComponent(fileId), {
-    headers: keyHeaders(env, { Range: 'bytes=' + from + '-' + to }),
+    headers: keyHeaders(env, headers),
   });
 }
 

@@ -6,6 +6,7 @@ export function mapPart(r) {
     idx: Number(r.idx),
     fileId: r.tg_file_id,
     messageId: r.message_id == null ? null : Number(r.message_id),
+    chatId: r.chat_id == null || r.chat_id === '' ? null : String(r.chat_id),
     size: Number(r.size),
     sha256: r.sha256 || null,
   };
@@ -13,23 +14,23 @@ export function mapPart(r) {
 
 export async function getParts(env, nodeId) {
   const res = await env.DB.prepare(
-    'SELECT idx, tg_file_id, message_id, size, sha256 FROM file_parts WHERE node_id = ? ORDER BY idx ASC'
+    'SELECT idx, tg_file_id, message_id, chat_id, size, sha256 FROM file_parts WHERE node_id = ? ORDER BY idx ASC'
   ).bind(nodeId).all();
   return (res.results || []).map(mapPart);
 }
 
 export async function getPart(env, nodeId, idx) {
   const row = await env.DB.prepare(
-    'SELECT idx, tg_file_id, message_id, size, sha256 FROM file_parts WHERE node_id = ? AND idx = ?'
+    'SELECT idx, tg_file_id, message_id, chat_id, size, sha256 FROM file_parts WHERE node_id = ? AND idx = ?'
   ).bind(nodeId, idx).first();
   return row ? mapPart(row) : null;
 }
 
-export async function addPart(env, nodeId, idx, fileId, messageId, size, sha256) {
+export async function addPart(env, nodeId, idx, fileId, messageId, size, sha256, chatId = null) {
   await env.DB.prepare(
-    `INSERT INTO file_parts (node_id, idx, tg_file_id, message_id, size, sha256)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(nodeId, idx, fileId, messageId ?? null, size, sha256 || null).run();
+    `INSERT INTO file_parts (node_id, idx, tg_file_id, message_id, chat_id, size, sha256)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(nodeId, idx, fileId, messageId ?? null, chatId == null ? null : String(chatId), size, sha256 || null).run();
 }
 
 // 待删除的 Telegram 消息：用事务一次写多条，减少往返次数。

@@ -84,6 +84,7 @@ export async function handleSetupSubmit(env, request) {
   const relayKey = String((body && body.relayKey) || '').trim();
   const password = String((body && body.password) || '');
   const botToken = String((body && body.botToken) || '').trim();
+  const botOwnerId = String((body && body.botOwnerId) || '').trim();
   const chatId = String((body && body.chatId) || '').trim();
   const publicUrl = normalizeBaseUrl(body && body.publicUrl);
 
@@ -91,6 +92,10 @@ export async function handleSetupSubmit(env, request) {
   if (relayKey.length < 16) return json({ ok: false, errors: ['中继密钥至少 16 个字符'] }, 400, NO_STORE);
   if (password.length < 6) return json({ ok: false, errors: ['管理员密码至少 6 位'] }, 400, NO_STORE);
   if (publicUrl && !isValidRelayUrl(publicUrl)) return json({ ok: false, errors: ['公网地址不是合法的 http(s) 地址'] }, 400, NO_STORE);
+  if (botToken && !botOwnerId) return json({ ok: false, errors: ['配置 Bot 时必须填写 Bot 所有者用户 ID'] }, 400, NO_STORE);
+  if (botOwnerId && !/^\d{5,20}$/.test(botOwnerId)) {
+    return json({ ok: false, errors: ['Bot 所有者 ID 应为数字 Telegram 用户 ID'] }, 400, NO_STORE);
+  }
 
   const saved = await saveSettings(env, {
     RELAY_URL: relayUrl,
@@ -98,6 +103,7 @@ export async function handleSetupSubmit(env, request) {
     SITE_NAME: String((body && body.siteName) || '').trim().slice(0, 40) || 'File-Go!',
     PUBLIC_READ: body && body.publicRead ? '1' : '0',
     ...(botToken ? { BOT_TOKEN: botToken } : {}),
+    ...(botOwnerId ? { BOT_OWNER_ID: botOwnerId } : {}),
     ...(chatId ? { CHAT_ID: chatId } : {}),
     ...(publicUrl ? { PUBLIC_URL: publicUrl } : {}),
   });

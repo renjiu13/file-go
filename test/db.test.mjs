@@ -26,6 +26,11 @@ const file = (env, name, extra = {}) => kv.insertFileNode(env, Object.assign({
   const idx = db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map((r) => r.name);
   t.ok(idx.includes('nodes_live_name'), 'index nodes_live_name');
   t.ok(idx.includes('nodes_live_root_name'), 'index nodes_live_root_name');
+  t.ok(idx.includes('idx_nodes_file_unique'), 'index idx_nodes_file_unique');
+  const nodeCols = db.prepare('PRAGMA table_info(nodes)').all().map((r) => r.name);
+  t.ok(nodeCols.includes('source') && nodeCols.includes('file_unique_id'), 'nodes has bot columns');
+  const partCols = db.prepare('PRAGMA table_info(file_parts)').all().map((r) => r.name);
+  t.ok(partCols.includes('chat_id'), 'file_parts has chat_id');
   t.eq(tables.includes('files'), false, 'no legacy files table on fresh db');
 }
 
@@ -112,16 +117,21 @@ const file = (env, name, extra = {}) => kv.insertFileNode(env, Object.assign({
 {
   const { env } = await fresh();
   const dir = await kv.createDir(env, null, 'Target');
-  const src = await file(env, 'src.bin', { size: 8, chunkSize: 4, chunkCount: 2 });
-  await kv.addPart(env, src.id, 0, 'tg_a', 11, 4, 'a'.repeat(64));
+  const src = await file(env, 'src.bin', {
+    size: 8, chunkSize: 4, chunkCount: 2, source: 'bot', fileUniqueId: 'uf_src',
+  });
+  await kv.addPart(env, src.id, 0, 'tg_a', 11, 4, 'a'.repeat(64), '12345');
   await kv.addPart(env, src.id, 1, 'tg_b', 12, 4, 'b'.repeat(64));
 
   const copy = await kv.copyNode(env, src.id, dir.id);
   t.ok(copy.ok && copy.id !== src.id, 'copy has new id');
   const parts = await kv.getParts(env, copy.id);
   t.eq(parts.map((p) => [p.idx, p.fileId, p.messageId, p.size]), [[0, 'tg_a', null, 4], [1, 'tg_b', null, 4]], 'copy reuses tg ids, drops message ids');
+  t.eq(parts.map((p) => p.chatId), ['12345', null], 'copy keeps part chat id');
   t.eq((await kv.getParts(env, src.id)).map((p) => p.messageId), [11, 12], 'source parts untouched');
   t.eq((await kv.getNode(env, copy.id)).chunkSize, 4, 'copy keeps chunk size');
+  const copiedNode = await kv.getNode(env, copy.id);
+  t.eq([copiedNode.source, copiedNode.fileUniqueId], ['bot', 'uf_src'], 'copy keeps source and unique id');
 
   const conflict = await kv.copyNode(env, src.id, dir.id);
   t.ok(conflict.conflict, 'copy conflict reported');
@@ -135,7 +145,7 @@ const file = (env, name, extra = {}) => kv.insertFileNode(env, Object.assign({
   const top = await kv.createDir(env, null, 'Project');
   const inner = await kv.createDir(env, top.id, 'inner');
   const f = await file(env, 'f.txt', { parentId: inner.id, size: 4, chunkSize: 4, chunkCount: 1 });
-  await kv.addPart(env, f.id, 0, 'tg_f', 21, 4, 'c'.repeat(64));
+  await kv.addPart(env, f.id, 0, 'tg_f', 21, 4, 'c'.repeat(64), '987654');
   const dest = await kv.createDir(env, null, 'Dest');
 
   const copied = await kv.copyNode(env, top.id, dest.id);
@@ -147,7 +157,7 @@ const file = (env, name, extra = {}) => kv.insertFileNode(env, Object.assign({
   const newFiles = await kv.listChildren(env, newInner.id);
   t.eq(newFiles.files.map((x) => x.name), ['f.txt'], 'nested file copied');
   const newParts = await kv.getParts(env, newFiles.files[0].id);
-  t.eq(newParts.map((p) => [p.fileId, p.messageId]), [['tg_f', null]], 'nested parts referenced');
+  t.eq(newParts.map((p) => [p.fileId, p.messageId, p.chatId]), [['tg_f', null, '987654']], 'nested parts referenced with chat id');
 }
 
 // ---- 回收站 ----

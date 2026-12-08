@@ -24,6 +24,11 @@ import { renderAccount } from '../page/account.js';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
+function mbToBytes(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? String(Math.round(n * 1024 * 1024)) : null;
+}
+
 function redirect(location) {
   return new Response(null, {
     status: 302,
@@ -142,6 +147,12 @@ export async function handleAccountTelegram(env, request) {
   if (token) patch.BOT_TOKEN = token;
   if (body.clearBotToken === true) patch.BOT_TOKEN = '';
   if ('chatId' in body) patch.CHAT_ID = String(body.chatId || '').trim();
+  if ('botOwnerId' in body) patch.BOT_OWNER_ID = String(body.botOwnerId || '').trim();
+  if ('botMaxFileSizeMb' in body) {
+    const raw = String(body.botMaxFileSizeMb ?? '').trim();
+    if (raw && !mbToBytes(raw)) return json({ ok: false, error: '大小上限应为大于 0 的 MB 数' }, 400, NO_STORE);
+    patch.BOT_MAX_FILE_SIZE = raw ? mbToBytes(raw) : '';
+  }
   if ('publicUrl' in body) patch.PUBLIC_URL = String(body.publicUrl || '').trim();
   if ('allowedUsers' in body) patch.TELEGRAM_ALLOWED_USERS = String(body.allowedUsers || '');
   const secret = String(body.webhookSecret || '').trim();
@@ -197,6 +208,12 @@ export async function handleAccountTelegramWebhook(env, request) {
     const token = String(body.botToken || '').trim();
     if (token) patch.BOT_TOKEN = token;
     if ('chatId' in body) patch.CHAT_ID = String(body.chatId || '').trim();
+    if ('botOwnerId' in body) patch.BOT_OWNER_ID = String(body.botOwnerId || '').trim();
+    if ('botMaxFileSizeMb' in body) {
+      const raw = String(body.botMaxFileSizeMb ?? '').trim();
+      if (raw && !mbToBytes(raw)) return json({ ok: false, error: '大小上限应为大于 0 的 MB 数' }, 400, NO_STORE);
+      patch.BOT_MAX_FILE_SIZE = raw ? mbToBytes(raw) : '';
+    }
     if ('publicUrl' in body) patch.PUBLIC_URL = String(body.publicUrl || '').trim();
     if (secret) patch.WEBHOOK_SECRET = secret;
     if (Object.keys(patch).length) {

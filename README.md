@@ -12,8 +12,8 @@
 2. **启动 NAS**：`npm start`，或 `docker compose up -d`（默认拉取 GHCR 预构建镜像，详见 `DOCKER.md`）。
 
    无法直连 GHCR 的 NAS：到 **Releases** 下载 `file-go-latest-amd64.tar.gz`（或 `-arm64`），`docker load -i` 导入后同样 `docker compose up -d`。
-3. **打开安装页**：浏览器访问 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`），会自动跳到 `/setup`。填 Worker 地址、刚才的 `RELAY_KEY`、管理员密码和站点名（可选填 Bot Token / 频道 ID），点「完成安装」。**配置写进数据库**（`settings` 表），不需要先准备 `.env`。
-4. **接通 Bot 入口**：到个人中心「Telegram 机器人」卡片补全 Bot Token、频道 ID，点「测试连接」验证。公网地址是 **https** 时直接点「注册 Webhook」——Telegram 直连 NAS，不用再改 Worker；否则（http 或没有公网域名）把 NAS 公网地址填进 `wrangler.toml` 的 `NAS_URL`，再 `npx wrangler deploy` 一次，由 Worker 转发 Webhook。
+3. **打开安装页**：浏览器访问 `http://127.0.0.1:8080`（Docker 映射到宿主机 `8089`），会自动跳到 `/setup`。填 Worker 地址、刚才的 `RELAY_KEY`、管理员密码和站点名（可选填 Bot Token / 所有者 ID / 频道 ID），点「完成安装」。**配置写进数据库**（`settings` 表），不需要先准备 `.env`。
+4. **接通 Bot 入口**：到个人中心「Telegram 机器人」卡片补全 Bot Token 和 **Bot 所有者用户 ID**，点「测试连接」验证。公网地址是 **https** 时直接点「注册 Webhook」——Telegram 直连 NAS，不用再改 Worker；否则（http 或没有公网域名）把 NAS 公网地址填进 `wrangler.toml` 的 `NAS_URL`，再 `npx wrangler deploy` 一次，由 Worker 转发 Webhook。
 5. 之后所有配置都在网页右上角的 **个人中心**（`/account`）里改：站点名、公开只读、中继地址/密钥、**Telegram 机器人**、管理员密码、数据库备份。
 
 端口、Tunnel、WebDAV 和旧库迁移的细节见下方对应章节。习惯命令行的话，`npm run setup` 仍可用（生成 `.env`），但不再是启动的必需品：数据库里的配置优先级更高。
@@ -166,11 +166,15 @@ NAS 入口在进程内每 5 分钟跑一次清理，Worker 中继无 Cron、无 
 
 ## 🤖 Telegram Bot 收件
 
-- Bot 收到的媒体默认存入 `收件/YYYY-MM-DD`，日期按北京时间（Asia/Shanghai）从 Telegram 消息的 `date` 字段计算；文件节点的 `created_at` 同时保存转发时间。
-- Telegram 相册（`media_group_id`）的所有媒体存入该日期下稳定命名的 `相册-<group id>` 子文件夹；普通单文件直接放日期目录。文件照常可在网页端移动、删除到回收站并恢复。
-- 可选设置 `TELEGRAM_ALLOWED_USERS=123456789,987654321`（Telegram 用户 ID，逗号/空格/分号分隔）限制入库来源；启用白名单后，没有 `from.id` 或不匹配的消息会被忽略。不设置或留空时按要求允许所有人。
-- Bot 入口单文件上限为 20 MiB；更大的媒体会收到说明并提示使用网页端分片上传。成功入库后 Bot 会回复收到该媒体的对话，包含文件名、时间戳、目标路径和直链。
-- 消息 `caption` 不再决定保存路径，避免用户转发内容把文件写入任意目录。
+- 把文件发给 Bot 或转发给 Bot 即入库；文件**留在你与 Bot 的私聊**里，服务端只写元数据，不下载、不转发、不重传。
+- 只接受 Bot 所有者：个人中心填 `BOT_OWNER_ID`（Telegram 数字用户 ID，可向 `@userinfobot` 查询）。其他用户会收到「未授权」，不会回显仓库信息。未填所有者时退回旧版 `TELEGRAM_ALLOWED_USERS` 白名单；两者都为空则拒绝所有人。
+- 按消息 `date` 换算成北京时间（Asia/Shanghai），归档到 `/Telegram/YYYY-MM-DD/`，目录不存在会自动创建。
+- 支持类型：document、video、audio、photo、voice、animation、video_note；photo 取同组最大尺寸。
+- 单文件上限 `BOT_MAX_FILE_SIZE` 默认 20 MiB（受 Bot API getFile 下载上限约束），超限会提示改用网页端分片上传。
+- 文件名优先级：caption（像文件名时）→ 原文件名 → `<类型>_<HHmmss>.<扩展名>`；同名自动改成 `(1)`，不覆盖。
+- 按 `file_unique_id` 去重：重复发送活跃文件会回复「已存在：<路径>」；已删除的再发视为新文件。
+- 成功回复只包含路径、大小和文件 ID，不返回公开链接。
+- Bot 入口把私聊 `chat_id` 写进 `file_parts`，与网页/WebDAV 的频道分片共存；下载时按分片自己的 `chat_id` 寻址。
 
 ## 🔐 登录与权限
 
@@ -261,18 +265,18 @@ npm start                          # 直接跑（Node ≥ 22.13；默认只听 1
 docker compose up -d --build       # 或容器，数据在 ./data 卷；宿主机 8089 → 容器 8080（默认拉取远端镜像，去掉 --build）
 ```
 
-2. 浏览器打开站点，会自动跳到 **`/setup` 安装页**，填好必填项（Bot 三项可选）后点「完成安装」：
+2. 浏览器打开站点，会自动跳到 **`/setup` 安装页**，填好必填项（Bot 配置可选）后点「完成安装」：
 
 - **Worker 中继地址**：上面记下的 `https://<worker 域名>`（页面上的「测试连接」会真的去 ping 中继）；
 - **中继密钥**：与 `wrangler secret` 里的 `RELAY_KEY` **完全一致**，至少 16 个字符；
 - **管理员密码**（≥ 6 位）与可选站点名、公开只读开关；
-- **可选**：Bot Token、频道 ID、公网地址——填了安装时就会顺带注册 Webhook（公网地址是 https 时走直连）。
+- **可选**：Bot Token、Bot 所有者用户 ID、频道 ID、公网地址——填了 Bot Token 就必须填所有者 ID，安装时才会顺带注册 Webhook（公网地址是 https 时走直连）。
 
 提交后配置写进数据库 `settings` 表，并直接登录首页。此后 `/setup` 自动关闭，改动都去 **个人中心**。
 
 > 仍然可以用 `.env`（`npm run setup` 或手写）做首次配置：`RELAY_URL` + `RELAY_KEY` 同时存在时会被视为“已安装”，首次启动自动写进数据库。数据库里的值优先，想临时改端口/路径这类进程级变量时才需要 `.env`。
 
-NAS 上的 Telegram 凭据有两种放法：**推荐**在个人中心填（存进 `settings` 表，NAS 每次请求用 `X-Bot-Token` / `X-Chat-Id` 带给 Worker）；也可以继续只放 Worker secret，NAS 保持无凭据。两种都行，个人中心填了就以它为准。
+NAS 上的 Telegram 凭据有两种放法：**推荐**在个人中心填（存进 `settings` 表，NAS 每次请求用 `X-Bot-Token` / `X-Chat-Id` 带给 Worker）；也可以继续只放 Worker secret，NAS 保持无凭据。两种都行，个人中心填了就以它为准。Bot 入库还需要 `BOT_OWNER_ID`（数字用户 ID）；`TELEGRAM_ALLOWED_USERS` 仅作为未设置所有者时的旧版回退，两者都为空会拒绝所有人。
 
 启动时的配置自检现在只**告警**（首次安装必须能进安装页）：
 

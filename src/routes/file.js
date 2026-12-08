@@ -57,10 +57,10 @@ function planSlices(slices, parts) {
 }
 
 async function fetchPart(env, plan) {
-  // plan.slice.offset 是文件内绝对偏移，换算出片内偏移再请求中继
+  // plan.slice.offset 是分片内的起始偏移，不是文件内绝对偏移
   const from = plan.slice.offset;
   const to = from + plan.slice.length - 1;
-  const res = await downloadPart(env, plan.part.fileId, from, to);
+  const res = await downloadPart(env, plan.part.fileId, from, to, plan.part.chatId);
   if (res.status !== 200 && res.status !== 206) {
     const err = new Error(`中继下载失败: ${res.status}`);
     err.status = res.status;
