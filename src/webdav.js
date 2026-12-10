@@ -3,8 +3,9 @@
 // 设计取舍：
 //   - 认证用 Basic，只有同时设置 WEBDAV_USER / WEBDAV_PASS 才启用；
 //     与网页登录（PASSWORD_HASH）完全独立，便于只在需要时挂载。
-//   - 只接受 ≤16 MiB 的 PUT（一个分片），直接流式转发给 Telegram，不落内存；
-//     更大的文件返回 413，让用户走网页的分片上传。
+//   - PUT 由 NAS 边收边切成 16 MiB 分片，逐片经中继送进 Telegram；
+//     客户端可以一次 PUT 整个大文件，不再受单分片大小限制。
+//     未带 Content-Length 的请求体只接受一个分片以内（无法安全预分配）。
 //   - PROPPATCH / LOCK / UNLOCK 只回最小可用的合法响应，不持久化锁；
 //     Finder / Windows 资源管理器 / rclone 这类客户端能正常挂载、读写、改名。
 //   - 所有元数据操作仍然走 nodes 表，因此和网页端完全一致（回收站、命名规则、复制共享分片）。
@@ -20,16 +21,94 @@ import {
   softDelete,
   insertFileNode,
 } from './db/nodes.js';
-import { addPart } from './db/parts.js';
+import { abortUpload, addPart } from './db/parts.js';
+import { finishUpload } from './routes/upload.js';
 import { uploadPart } from './relay-client.js';
 import { serveNode } from './routes/file.js';
 import { timingSafeEqualString } from './auth.js';
 
 export const DAV_PREFIX = '/dav';
-export const DAV_MAX_PUT = DEFAULT_CHUNK_SIZE;
+// 与网页上传相同的单文件上限（1 TiB）；真正的约束是分片数与 Telegram 配额
+export const DAV_MAX_FILE_SIZE = 1024 * 1024 * 1024 * 1024;
+const DAV_UPLOAD_TTL_MS = 24 * 3600 * 1000;
+const UPLOAD_ATTEMPTS = 4;
 const DAV_ALLOW = 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK';
 
 const DAV_HEADERS = { DAV: '1, 2', Allow: DAV_ALLOW };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function toBuffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  return Buffer.from(value);
+}
+
+function badBody(msg) {
+  const err = new Error(msg);
+  err.badBody = true;
+  return err;
+}
+
+// 没有 Content-Length 的请求体：最多缓冲一个分片，超过就要求客户端带长度。
+async function readBodyCapped(stream, limit) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const v = toBuffer(value);
+      total += v.length;
+      if (total > limit) return null;
+      chunks.push(v);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (_err) { /* 已释放 */ }
+  }
+  return Buffer.concat(chunks, total);
+}
+
+// 按 chunkSize 把请求体切成 Buffer 段；网络分块的边界与分片边界无关，
+// 多读出来的字节留到下一段。总长必须恰好等于 total（即 Content-Length）。
+async function* splitChunks(stream, total, chunkSize) {
+  const reader = stream.getReader();
+  let carry = null;
+  let remaining = total;
+  try {
+    while (remaining > 0) {
+      const size = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(size);
+      let filled = 0;
+      if (carry && carry.length) {
+        const take = Math.min(size, carry.length);
+        buf.set(carry.subarray(0, take), 0);
+        filled = take;
+        carry = take < carry.length ? carry.subarray(take) : null;
+      }
+      while (filled < size) {
+        const { done, value } = await reader.read();
+        if (done) throw badBody('请求体提前结束');
+        const v = toBuffer(value);
+        const take = Math.min(size - filled, v.length);
+        buf.set(v.subarray(0, take), filled);
+        filled += take;
+        if (take < v.length) carry = v.subarray(take);
+      }
+      remaining -= size;
+      yield buf;
+    }
+    if (carry && carry.length) throw badBody('请求体超过 Content-Length');
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.length) throw badBody('请求体超过 Content-Length');
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (_err) { /* 已释放 */ }
+  }
+}
 
 function davHeaders(extra) {
   return { ...DAV_HEADERS, ...(extra || {}) };
@@ -259,51 +338,79 @@ export async function handleDav(env, request, url) {
     const found = await resolveDav(env, segs);
     if (!found) return statusResponse(409, '父目录不存在');
     if (found.node && found.node.kind === 'dir') return statusResponse(405, '同名目录已存在');
-
-    const declared = Number(request.headers.get('Content-Length') || 0);
-    if (declared > DAV_MAX_PUT) {
-      return statusResponse(413, `WebDAV 单次上传上限 ${DAV_MAX_PUT} 字节，更大的文件请用网页端分片上传`);
-    }
     if (!request.body) return statusResponse(400, '缺少请求体');
 
-    let stream = request.body;
-    let size = declared;
-    if (!size) {
-      const buf = new Uint8Array(await request.arrayBuffer());
-      size = buf.length;
-      if (size > DAV_MAX_PUT) {
-        return statusResponse(413, `WebDAV 单次上传上限 ${DAV_MAX_PUT} 字节，更大的文件请用网页端分片上传`);
-      }
-      stream = new Blob([buf]).stream();
-    }
-    if (!size) return statusResponse(400, '文件为空');
-
-    let uploaded;
-    try {
-      uploaded = await uploadPart(env, stream, size, name);
-    } catch (err) {
-      if (err.telegramStatus === 429) return statusResponse(429, 'Telegram 限流，请稍后重试');
-      return statusResponse(502, 'Telegram 上传失败');
+    // 有 Content-Length 才能预知分片数并做流式切分；
+    // 没有时退化成“一个分片以内”的小文件，避免把未知大小的请求整段读进内存。
+    const lenHeader = request.headers.get('Content-Length');
+    let size = 0;
+    let buffered = null;
+    if (lenHeader === null || lenHeader === '') {
+      buffered = await readBodyCapped(request.body, DEFAULT_CHUNK_SIZE);
+      if (!buffered) return statusResponse(411, '大文件 PUT 必须带 Content-Length 头');
+      size = buffered.length;
+      if (!size) return statusResponse(400, '文件为空');
+    } else {
+      size = Number(lenHeader);
+      if (!Number.isSafeInteger(size) || size < 0) return statusResponse(400, 'Content-Length 不合法');
+      if (!size) return statusResponse(400, '文件为空');
+      if (size > DAV_MAX_FILE_SIZE) return statusResponse(413, '文件过大（上限 1 TiB）');
     }
 
-    // 覆盖已有文件：先软删（消息进待删队列），再建同名新节点
-    let replaced = false;
-    if (found.node) {
-      await softDelete(env, found.node.id);
-      replaced = true;
-    }
+    const chunkSize = Math.min(size, DEFAULT_CHUNK_SIZE);
+    const chunkCount = Math.max(1, Math.ceil(size / chunkSize));
+    const replaceId = found.node ? found.node.id : null;
     const { id } = await insertFileNode(env, {
       parentId: found.parentId,
       name,
       size,
       mime: guessMime(name) || 'application/octet-stream',
-      chunkSize: size,
-      chunkCount: 1,
+      status: 'uploading',
+      chunkSize,
+      chunkCount,
+      replaceId,
+      expiresAt: Date.now() + DAV_UPLOAD_TTL_MS,
       source: 'webdav',
     });
-    await addPart(env, id, 0, uploaded.fileId, uploaded.messageId, size, null);
+
+    try {
+      const stream = buffered ? new Blob([buffered]).stream() : request.body;
+      let idx = 0;
+      for await (const buf of splitChunks(stream, size, chunkSize)) {
+        let uploaded = null;
+        let lastErr = null;
+        for (let attempt = 0; attempt < UPLOAD_ATTEMPTS && !uploaded; attempt++) {
+          try {
+            uploaded = await uploadPart(env, buf, buf.length, `${name}.part${idx}`);
+          } catch (err) {
+            lastErr = err;
+            if (attempt < UPLOAD_ATTEMPTS - 1) {
+              const wait = err.telegramStatus === 429
+                ? Math.min(Number(err.retryAfter) || 5, 30) * 1000
+                : 500 * Math.pow(2, attempt);
+              await sleep(wait);
+            }
+          }
+        }
+        if (!uploaded) throw lastErr || new Error('Telegram 上传失败');
+        await addPart(env, id, idx, uploaded.fileId, uploaded.messageId, buf.length, null);
+        idx += 1;
+      }
+    } catch (err) {
+      // 失败或中途断开：已传分片进待删队列，元数据回滚，不影响旧文件（覆盖场景下旧节点仍在）
+      await abortUpload(env, id).catch(() => {});
+      if (err && err.telegramStatus === 429) return statusResponse(429, 'Telegram 限流，请稍后重试');
+      if (err && err.badBody) return statusResponse(400, err.message || '请求体不完整');
+      return statusResponse(502, 'Telegram 上传失败');
+    }
+
+    const done = await finishUpload(env, id);
+    if (done.status !== 200) {
+      await abortUpload(env, id).catch(() => {});
+      return statusResponse(502, (done.body && done.body.error) || '完成上传失败');
+    }
     return new Response(null, {
-      status: replaced ? 204 : 201,
+      status: replaceId ? 204 : 201,
       headers: davHeaders({ 'Cache-Control': 'no-store' }),
     });
   }

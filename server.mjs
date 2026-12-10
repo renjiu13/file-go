@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { mkdirSync, existsSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import worker from './src/index.js';
+import { DAV_PREFIX } from './src/webdav.js';
 import { openSqliteD1 } from './src/db/driver.js';
 import { initSchema } from './src/db/schema.js';
 import { runCleanup } from './src/cron.js';
@@ -110,23 +111,16 @@ function tooLarge(res, req) {
   req.resume();
 }
 
+// WebDAV PUT 可能是几百 MB：请求体不在这里缓冲，交给 webdav.js 边收边分片。
+function isDavPut(req) {
+  if (req.method !== 'PUT') return false;
+  const path = String(req.url || '').split('?')[0];
+  return path === DAV_PREFIX || path.startsWith(DAV_PREFIX + '/');
+}
+
 const server = http.createServer(async (req, res) => {
   try {
-    const declared = Number(req.headers['content-length']);
-    if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
-      tooLarge(res, req);
-      return;
-    }
-    const chunks = [];
-    let received = 0;
-    for await (const chunk of req) {
-      received += chunk.length;
-      if (received > MAX_REQUEST_BYTES) {
-        tooLarge(res, req);
-        return;
-      }
-      chunks.push(chunk);
-    }
+    const streamed = isDavPut(req);
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (!HOP_HEADERS.has(k)) headers[k] = v;
@@ -139,11 +133,38 @@ const server = http.createServer(async (req, res) => {
       delete headers['x-forwarded-proto'];
       delete headers['x-forwarded-host'];
     }
-    const request = new Request(baseUrl(req) + req.url, {
-      method: req.method,
-      headers,
-      body: chunks.length ? Buffer.concat(chunks) : undefined,
-    });
+
+    let request;
+    if (streamed) {
+      request = new Request(baseUrl(req) + req.url, {
+        method: req.method,
+        headers,
+        body: Readable.toWeb(req),
+        duplex: 'half',
+      });
+    } else {
+      const declared = Number(req.headers['content-length']);
+      if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
+        tooLarge(res, req);
+        return;
+      }
+      const chunks = [];
+      let received = 0;
+      for await (const chunk of req) {
+        received += chunk.length;
+        if (received > MAX_REQUEST_BYTES) {
+          tooLarge(res, req);
+          return;
+        }
+        chunks.push(chunk);
+      }
+      request = new Request(baseUrl(req) + req.url, {
+        method: req.method,
+        headers,
+        body: chunks.length ? Buffer.concat(chunks) : undefined,
+      });
+    }
+
     const response = await worker.fetch(request, env);
     res.statusCode = response.status;
     for (const [k, v] of response.headers) {
@@ -153,6 +174,8 @@ const server = http.createServer(async (req, res) => {
     if (cookies.length) res.setHeader('set-cookie', cookies);
     if (response.body) Readable.fromWeb(response.body).pipe(res);
     else res.end();
+    // 应用提前拒绝（409/413 等）时请求体可能还没读完，排空避免连接挂住
+    if (streamed && !req.readableEnded) req.resume();
   } catch (err) {
     console.error(err);
     if (res.headersSent) {
@@ -163,6 +186,9 @@ const server = http.createServer(async (req, res) => {
     res.end('服务器内部错误');
   }
 });
+
+// 大文件 PUT 在慢速隧道上可能超过 Node 默认的 5 分钟请求超时
+server.requestTimeout = 2 * 60 * 60 * 1000;
 
 // 原来 Worker 的 cron 触发器改成进程内定时器，周期保持一致
 const CLEAN_INTERVAL = 5 * 60 * 1000;

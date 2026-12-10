@@ -23,6 +23,7 @@
 - **16 MiB 分片存储**：每个分片单独作为一条 Telegram 消息保存，文件大小不再受 Bot API 单文件 20 MB 下载上限约束（网页端可上传到 1 TiB）。
 - **浏览器分片上传**：`crypto.subtle.digest` 逐片算 SHA-256，3 路并发、指数退避重试；断点续传状态存 IndexedDB，刷新后只补缺失分片。
 - **拖拽上传**：文件和文件夹直接拖到页面上，上传到当前目录；文件夹按相对结构自动建目录，同名文件夹合并，同名文件按「保留两者」处理。
+- **WebDAV 大文件上传**：挂载后可直接拖入超过 16 MiB 的文件，NAS 边收边切成 16 MiB 分片经中继存入 Telegram，客户端不需要自己分片。
 - **逐片进度条**：上传面板按分片画格子（大文件自动折叠到 120 格），完成 / 上传中 / 失败各有颜色，同时显示“N/M 片 · 已传字节 / 总大小 · 实时速度”。
 - **下载分段 + 逐片校验**：按 manifest 逐片拉取、校验大小与 SHA-256，通过 File System Access API 流式写盘，整文件不进浏览器内存。
 - **Range 直链**：`/file/:id` 支持 `bytes=a-b`、`bytes=a-`、`bytes=-n`，视频可直接拖动进度条。
@@ -221,8 +222,8 @@ curl -u <WEBDAV_USER>:<WEBDAV_PASS> https://<域名>/dav/docs/note.txt
 ```
 
 - 支持 `OPTIONS / PROPFIND / PROPPATCH / GET / HEAD / PUT / MKCOL / DELETE / MOVE / COPY / LOCK / UNLOCK`，Finder、Windows 资源管理器、rclone 这类客户端都能挂载、改文件、拖拽。
-- **PUT 上限 16 MiB**（正好一个分片，流式经中继转发 Telegram，不占服务端内存）；更大的文件返回 `413`，请用网页端分片上传。
-- 覆盖同名文件 = 旧节点进回收站 + 新节点上线，和网页端行为一致。
+- **PUT 单文件上限 1 TiB**：NAS 边收边切成 16 MiB 分片，逐个经中继转发 Telegram，服务端最多只占一个分片的内存；超过一个分片的 PUT 需要客户端带 `Content-Length`（Finder / Windows / rclone 默认都会带），没带时只接受 ≤16 MiB 的文件。
+- 覆盖同名文件 = 旧节点进回收站 + 新节点上线，和网页端行为一致；新文件传完之前旧文件始终可用。
 - `LOCK/UNLOCK` 只回最小可用响应，**不持久化锁**：适合单用户改文件，不适合多人协作编辑。
 - 读写都走 `nodes` 表，所以 WebDAV 与网页端看到的是同一份目录树；WebDAV 上传的文件同样能右键「公开分享」。
 - WebDAV 的 Basic 口令独立于网页登录（`PASSWORD_HASH`）；**务必只在 HTTPS 下使用**，Basic 认证是明文口令。
@@ -361,7 +362,7 @@ docker compose start file-go
 - **直链下载不再截断**：NAS 上整段响应会把文件逐片从 Worker 拉通转发，`206` 只出现在 Range 请求或分片缺失时；视频拖动进度条仍然只取所需小段。
 - **中继密钥两端必须一致**：Worker 未设 `RELAY_KEY` 时 `/relay/*` 一律 401（fail-closed），NAS 的 `RELAY_KEY` 不一致则上传/下载/删除全部失败；`wrangler secret` 读不回旧值，轮换时两边一起换，启动日志里的 `/relay/ping` 401 就是两边不一致的信号。
 - **Worker 报 546 / 750 先看 `npx wrangler tail`**：`546` 多是 Worker 资源超限，`750` 多是 Webhook 转发失败；常见根因是 `NAS_URL` 没填、地址写错，或 NAS 暂时不可达导致 Telegram 反复重投。改完 `NAS_URL` 记得重新 `npx wrangler deploy`。
-- **隧道上传受 Cloudflare 大小限制**：免费套餐单请求体上限约 100 MB。网页上传每片 16 MiB、WebDAV PUT 超过 16 MiB 直接 413，正常使用不会触发；如果绕过网页端手工发大请求，需要自己分片。
+- **隧道上传受 Cloudflare 大小限制**：免费套餐单请求体上限约 100 MB。网页上传每片 16 MiB，WebDAV 由 NAS 自行切片、单次到 Worker 的请求最多 16 MiB，正常使用不会触发；如果绕过网页端和 WebDAV 手工发大请求，需要自己分片。
 - **不做整文件哈希**：`crypto.subtle.digest` 不支持流式哈希，逐片校验已能发现传输错误。
 - **`node:sqlite` 的实验警告已屏蔽**：`npm start` 与 Dockerfile 都带 `--disable-warning=ExperimentalWarning`，只影响这条提示，不影响数据库行为。
 - **目录同名不支持替换**：目录冲突只提供「保留两者 / 跳过」。

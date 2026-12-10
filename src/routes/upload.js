@@ -182,12 +182,19 @@ export async function handlePart(env, request, id, idxRaw) {
 }
 
 export async function handleComplete(env, request, id) {
+  const r = await finishUpload(env, id);
+  return json(r.body, r.status, NO_STORE);
+}
+
+// 校验分片完整性并把节点提交为 ready；网页 complete 与 WebDAV 分片 PUT 共用。
+// 返回 { status, body }，由调用方转成自己的响应格式。
+export async function finishUpload(env, id) {
   const node = await getNode(env, id);
   if (!node || node.kind !== 'file' || node.deletedAt) {
-    return json({ error: '上传不存在' }, 404, NO_STORE);
+    return { status: 404, body: { error: '上传不存在' } };
   }
   if (node.status === 'ready') {
-    return json({ ok: true, already: true, id, name: node.name }, 200, NO_STORE);
+    return { status: 200, body: { ok: true, already: true, id, name: node.name } };
   }
 
   const parts = await getParts(env, id);
@@ -203,7 +210,7 @@ export async function handleComplete(env, request, id) {
     }
   }
   if (missing.length || bad.length) {
-    return json({ ok: false, error: '分片不完整，不能完成上传', missing, bad }, 409, NO_STORE);
+    return { status: 409, body: { ok: false, error: '分片不完整，不能完成上传', missing, bad } };
   }
 
   const target = node.replaceId ? await getNode(env, node.replaceId) : null;
@@ -224,13 +231,13 @@ export async function handleComplete(env, request, id) {
     );
     try {
       await env.DB.batch(stmts);
-      return json({ ok: true, id, name, attempts: attempt + 1 }, 200, NO_STORE);
+      return { status: 200, body: { ok: true, id, name, attempts: attempt + 1 } };
     } catch (err) {
       if (!isUniqueError(err)) throw err;
       name = await uniqueName(env, node.parentId, name, id);
     }
   }
-  return json({ ok: false, error: '命名冲突，完成上传失败' }, 409, NO_STORE);
+  return { status: 409, body: { ok: false, error: '命名冲突，完成上传失败' } };
 }
 
 export async function handleStatus(env, id) {

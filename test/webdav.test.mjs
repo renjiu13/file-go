@@ -5,7 +5,7 @@ import * as kv from './helpers/db.mjs';
 import { installTelegram } from './helpers/telegram-stub.mjs';
 import { createAssert } from './helpers/assert.mjs';
 import { __resetPathCache } from '../src/path-cache.js';
-import { DAV_MAX_PUT } from '../src/webdav.js';
+import { DEFAULT_CHUNK_SIZE } from '../src/utils.js';
 
 const t = createAssert();
 const tg = installTelegram();
@@ -114,7 +114,7 @@ const putBody = (bytes) => Uint8Array.from(bytes);
 
 // ---- PUT / GET / 覆盖 ----
 {
-  const { env } = await envFor();
+  const { env, db } = await envFor();
   await dav(env, '/dav/docs', { method: 'MKCOL' });
   const payload = putBody([1, 2, 3, 4, 5, 6, 7, 8]);
 
@@ -154,15 +154,61 @@ const putBody = (bytes) => Uint8Array.from(bytes);
   t.eq((await dav(env, '/dav/docs/missing.txt')).status, 404, 'GET missing 404');
   t.eq((await dav(env, '/dav/docs/a.txt', { method: 'PUT' })).status, 400, 'PUT without body 400');
 
-  // 上限：声明长度超过 16 MiB 直接 413，不读请求体
+  // 超过一个分片：带 Content-Length 时由 NAS 自动切片上传
+  const bigPayload = Buffer.alloc(DEFAULT_CHUNK_SIZE + 5);
+  for (let i = 0; i < bigPayload.length; i++) bigPayload[i] = i % 251;
   const big = await dav(env, '/dav/docs/big.bin', {
     method: 'PUT',
-    headers: { 'Content-Length': String(DAV_MAX_PUT + 1) },
-    body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(1)); c.close(); } }),
+    headers: { 'Content-Length': String(bigPayload.length) },
+    body: bigPayload,
+  });
+  t.eq(big.status, 201, 'big PUT 201');
+  const bigRow = db.prepare("SELECT id, status, chunk_size, chunk_count FROM nodes WHERE name = 'big.bin'").get();
+  t.eq([bigRow.status, bigRow.chunk_size, bigRow.chunk_count], ['ready', DEFAULT_CHUNK_SIZE, 2], 'big node chunks');
+  const bigParts = db.prepare('SELECT idx, size FROM file_parts WHERE node_id = ? ORDER BY idx').all(bigRow.id);
+  t.eq(bigParts.map((p) => [p.idx, p.size]), [[0, DEFAULT_CHUNK_SIZE], [1, 5]], 'big part sizes');
+  const getBig = await dav(env, '/dav/docs/big.bin');
+  t.eq(Buffer.from(await getBig.arrayBuffer()).equals(bigPayload), true, 'big GET roundtrip');
+
+  // 超过一个分片但没有 Content-Length：无法预分配，要求客户端补头
+  const noLen = await dav(env, '/dav/docs/nolen.bin', {
+    method: 'PUT',
+    body: new Blob([Buffer.alloc(DEFAULT_CHUNK_SIZE + 1)]).stream(),
     duplex: 'half',
   });
-  t.eq(big.status, 413, 'oversize PUT 413');
-  t.ok(String(await big.text()).includes('网页端'), '413 tells user to use web');
+  t.eq(noLen.status, 411, 'oversize PUT without length 411');
+
+  // 声明超过上限：直接拒绝，不读请求体
+  const huge = await dav(env, '/dav/docs/huge.bin', {
+    method: 'PUT',
+    headers: { 'Content-Length': String(1024 * 1024 * 1024 * 1024 + 1) },
+    body: new Blob([Buffer.alloc(1)]).stream(),
+    duplex: 'half',
+  });
+  t.eq(huge.status, 413, 'oversize declared PUT 413');
+
+  // 传了一半断开：已传分片进待删队列，节点回滚
+  const partial = Buffer.alloc(DEFAULT_CHUNK_SIZE + 10, 3);
+  const cut = await dav(env, '/dav/docs/cut.bin', {
+    method: 'PUT',
+    headers: { 'Content-Length': String(DEFAULT_CHUNK_SIZE + 100) },
+    body: partial,
+  });
+  t.eq(cut.status, 400, 'short body 400');
+  t.eq(db.prepare("SELECT COUNT(*) AS n FROM nodes WHERE name = 'cut.bin'").get().n, 0, 'short body rolls back node');
+  t.eq(db.prepare('SELECT COUNT(*) AS n FROM pending_deletes').get().n, 1, 'uploaded part queued for delete');
+
+  // Telegram 连续失败：502，且不留节点
+  tg.failNext('sendDocument', 500, { times: 10 });
+  const failPayload = Buffer.alloc(DEFAULT_CHUNK_SIZE + 1, 7);
+  const failed = await dav(env, '/dav/docs/fail.bin', {
+    method: 'PUT',
+    headers: { 'Content-Length': String(failPayload.length) },
+    body: failPayload,
+  });
+  t.eq(failed.status, 502, 'relay failure 502');
+  t.eq(db.prepare("SELECT COUNT(*) AS n FROM nodes WHERE name = 'fail.bin'").get().n, 0, 'failed upload leaves no node');
+  tg.state.failures.length = 0; // 失败只消费了首个分片的 4 次重试，清掉余量避免污染后续用例
 
   // 空文件拒绝
   const empty = await dav(env, '/dav/docs/empty.txt', { method: 'PUT', body: new Uint8Array(0) });
